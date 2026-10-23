@@ -26,7 +26,7 @@
 - **删除文件分类**：删除目录前重新校验是否有未登记文件（外部程序可能在这几秒内写入），复查未通过时保留目录并通知用户。
 - **邮件外链**：正文里的 http(s) 链接改为在系统浏览器打开；邮件 iframe 的 sandbox 同时收紧为仅 `allow-same-origin`，不再授予 `allow-popups-to-escape-sandbox`。
 - **打开本地文件**：`open_external_path` 只接受存在的绝对本地路径，拒绝 URL scheme 与相对路径。
-- **存储目录名校验**：个人文件与竞赛文件夹的存储名在拼接路径前统一校验，避免异常数据把路径整体替换到数据目录之外。
+- **存储目录名校验**：个人文件与竞赛文件夹的存储名在拼接路径前统一校验（创建、打开、回收站恢复、路径 journal 全部覆盖），避免异常数据把路径整体替换到数据目录之外。
 
 ### 文档
 
@@ -37,6 +37,7 @@
 
 ### 工程
 
+- 新增 GitHub Actions CI（`.github/workflows/ci.yml`）：在 `windows-latest` 上依次执行 `npm ci`、typecheck、vitest、前端生产构建、`cargo fmt --check`、`cargo test`、`cargo clippy -D warnings`，并缓存 Cargo 依赖。
 - 对 `calendar_sync.rs`、`planning.rs`、`caldav.rs` 执行 `cargo fmt`：`npm run check:rust` 的格式门禁恢复为通过，fmt / test / clippy 三条现在都是绿的。
 
 ## [1.1.3] - 2026-10-19

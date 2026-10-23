@@ -1,6 +1,6 @@
 use crate::{
     db::DbPool,
-    services::{diagnostics, storage},
+    services::{diagnostics, storage, workspace},
 };
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -237,7 +237,10 @@ fn personal_folder_database_path(
         let Some((parent_id, storage_name)) = row else {
             return Ok(None);
         };
-        chain.push(storage_name);
+        chain.push(workspace::validate_component(
+            &storage_name,
+            "个人文件夹存储名称",
+        )?);
         cursor = parent_id;
     }
     chain.reverse();
@@ -279,7 +282,10 @@ fn competition_folder_database_path(
         } else {
             competition_id = Some(owner.clone());
         }
-        chain.push(storage_name);
+        chain.push(workspace::validate_component(
+            &storage_name,
+            "竞赛文件夹存储名称",
+        )?);
         cursor = parent_id;
     }
     chain.reverse();
@@ -287,7 +293,10 @@ fn competition_folder_database_path(
         return Ok(None);
     };
     let mut relative = PathBuf::from("competition-files");
-    relative.push(competition_id);
+    relative.push(workspace::validate_component(
+        &competition_id,
+        "竞赛项目标识",
+    )?);
     relative.push("code");
     for segment in chain {
         relative.push(segment);

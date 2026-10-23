@@ -487,7 +487,10 @@ fn personal_folder_path_for_trash(
             .optional()
             .map_err(|error| error.to_string())?;
         let (parent_id, storage_name) = row.ok_or_else(|| "个人文件夹不存在".to_string())?;
-        chain.push(storage_name);
+        chain.push(workspace::validate_component(
+            &storage_name,
+            "个人文件夹存储名称",
+        )?);
         cursor = parent_id;
     }
     chain.reverse();
@@ -532,7 +535,10 @@ fn competition_folder_path_for_trash(
         if owner != competition_id {
             return Err("竞赛代码文件夹归属异常".into());
         }
-        chain.push(storage_name);
+        chain.push(workspace::validate_component(
+            &storage_name,
+            "竞赛文件夹存储名称",
+        )?);
         cursor = parent_id;
     }
     chain.reverse();
