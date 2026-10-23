@@ -154,17 +154,26 @@ fn apply_events(
     } else {
         String::new()
     };
-    let pending_count: i64 = transaction.query_row(
-        "SELECT COUNT(*) FROM caldav_todo_pending_writes p
+    let pending_count: i64 = transaction
+        .query_row(
+            "SELECT COUNT(*) FROM caldav_todo_pending_writes p
          JOIN caldav_todo_links l ON l.todo_id=p.todo_id WHERE l.account_id=?1",
-        [account_id], |row| row.get(0),
-    ).map_err(|e| e.to_string())?;
+            [account_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
     let warning = if pending_count > 0 {
         let pending_notice = format!(
             "{pending_count} 条 QQ 待办写入已被服务器接受，但最新 CalDAV 读取仍未确认状态；GRC 暂保留本地完成状态。请稍后重新同步，如持续未确认请检查 QQ 网页端。"
         );
-        if warning.is_empty() { pending_notice } else { format!("{warning}；{pending_notice}") }
-    } else { warning };
+        if warning.is_empty() {
+            pending_notice
+        } else {
+            format!("{warning}；{pending_notice}")
+        }
+    } else {
+        warning
+    };
     let changed=transaction.execute("UPDATE caldav_accounts SET last_synced_at=?2,last_attempt_at=?2,last_error=?3 WHERE id=?1",
         params![account_id,timezone::rfc3339(),warning]).map_err(|e|e.to_string())?;
     if changed != 1 {
@@ -505,7 +514,8 @@ async fn sync_account_unlocked(
                     "SELECT COUNT(*) FROM caldav_todo_links WHERE account_id=?1",
                     [account_id],
                     |row| row.get(0),
-                ).map_err(|e| e.to_string())?
+                )
+                .map_err(|e| e.to_string())?
             };
             Ok(QqCalendarSyncResult {
                 imported: data.events.len(),
@@ -573,7 +583,8 @@ pub fn calendar_account_delete(
     tx.execute(
         "DELETE FROM todos WHERE id IN (SELECT todo_id FROM caldav_todo_links WHERE account_id=?1)",
         [&account_id],
-    ).map_err(|e| e.to_string())?;
+    )
+    .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM caldav_accounts WHERE id=?1", [&account_id])
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
@@ -712,7 +723,9 @@ fn todo_mirror_enabled(conn: &rusqlite::Connection, account_id: &str) -> Result<
         "SELECT todo_sync_enabled FROM caldav_accounts WHERE id=?1",
         [account_id],
         |row| row.get::<_, i64>(0),
-    ).map(|value| value != 0).map_err(|e| e.to_string())
+    )
+    .map(|value| value != 0)
+    .map_err(|e| e.to_string())
 }
 
 /// EVminders stores reminders as ordinary VEVENT calendar events with a
@@ -722,14 +735,24 @@ fn marked_event_todo(title: &str) -> Option<(bool, &str)> {
     let title = title.trim_start();
     // Put longer variation-selector sequences first.
     const MARKERS: [(&str, bool); 9] = [
-        ("✔️", true), ("☑️", true), ("✅", true),
-        ("✔", true), ("☑", true), ("✓", true),
-        ("⭕️", false), ("⭕", false), ("🔘", false),
+        ("✔️", true),
+        ("☑️", true),
+        ("✅", true),
+        ("✔", true),
+        ("☑", true),
+        ("✓", true),
+        ("⭕️", false),
+        ("⭕", false),
+        ("🔘", false),
     ];
     MARKERS.iter().find_map(|(marker, completed)| {
         let rest = title.strip_prefix(*marker)?;
         let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '：' || c == ':');
-        if rest.is_empty() { None } else { Some((*completed, rest)) }
+        if rest.is_empty() {
+            None
+        } else {
+            Some((*completed, rest))
+        }
     })
 }
 
@@ -740,8 +763,9 @@ fn marked_event_todo(title: &str) -> Option<(bool, &str)> {
 /// This reconciliation only reads QQ; remote completion writes are handled
 /// separately by calendar_qq_todo_toggle. Never touches Apple Reminders.
 fn mirror_cached_qq_todos(conn: &rusqlite::Connection, account_id: &str) -> Result<usize, String> {
-    let mut stmt = conn.prepare(
-        "SELECT e.id,e.calendar_url,e.remote_uid,e.recurrence_id,e.title,
+    let mut stmt = conn
+        .prepare(
+            "SELECT e.id,e.calendar_url,e.remote_uid,e.recurrence_id,e.title,
                 e.start_at,e.end_at,e.remote_completed
          FROM caldav_events e
          WHERE e.account_id=?1
@@ -749,20 +773,47 @@ fn mirror_cached_qq_todos(conn: &rusqlite::Connection, account_id: &str) -> Resu
                 OR EXISTS(SELECT 1 FROM caldav_collections c
                           WHERE c.account_id=e.account_id AND c.calendar_url=e.calendar_url
                           AND c.enabled=1 AND c.is_present=1))",
-    ).map_err(|e| e.to_string())?;
-    let records = stmt.query_map([account_id], |row| Ok((
-        row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
-        row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?,
-        row.get::<_, Option<String>>(6)?, row.get::<_, Option<i64>>(7)?,
-    ))).map_err(|e| e.to_string())?;
+        )
+        .map_err(|e| e.to_string())?;
+    let records = stmt
+        .query_map([account_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<i64>>(7)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
     let mut mirrored = 0usize;
     for record in records {
-        let (remote_id, calendar_url, remote_uid, recurrence_id, remote_title,
-             start_at, end_at, remote_status) = record.map_err(|e| e.to_string())?;
+        let (
+            remote_id,
+            calendar_url,
+            remote_uid,
+            recurrence_id,
+            remote_title,
+            start_at,
+            end_at,
+            remote_status,
+        ) = record.map_err(|e| e.to_string())?;
         let (title, due, status) = if remote_uid.starts_with("todo:") {
             // In VTODO, DUE takes precedence over DTSTART.
-            let title = remote_title.strip_prefix("提醒 · ").unwrap_or(&remote_title);
-            (title, end_at.as_deref().filter(|s| !s.is_empty()).unwrap_or(&start_at), remote_status)
+            let title = remote_title
+                .strip_prefix("提醒 · ")
+                .unwrap_or(&remote_title);
+            (
+                title,
+                end_at
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&start_at),
+                remote_status,
+            )
         } else if let Some((completed, clean_title)) = marked_event_todo(&remote_title) {
             // VEVENT starts on the task's day; DTEND may be the following day
             // for an all-day event and must not become its due date.
@@ -775,31 +826,44 @@ fn mirror_cached_qq_todos(conn: &rusqlite::Connection, account_id: &str) -> Resu
             params![account_id, calendar_url, remote_uid, recurrence_id],
             |row| row.get::<_, i64>(0),
         ).map_err(|e| e.to_string())? != 0;
-        if ignored { continue; }
+        if ignored {
+            continue;
+        }
         mirrored += 1;
         let due = if due.is_empty() { None } else { Some(due) };
-        let previous: Option<(String,Option<i64>)> = conn.query_row(
-            "SELECT todo_id,remote_completed FROM caldav_todo_links
+        let previous: Option<(String, Option<i64>)> = conn
+            .query_row(
+                "SELECT todo_id,remote_completed FROM caldav_todo_links
              WHERE account_id=?1 AND calendar_url=?2 AND remote_uid=?3 AND recurrence_id=?4",
-            params![account_id, calendar_url, remote_uid, recurrence_id],
-            |row| Ok((row.get(0)?,row.get(1)?)),
-        ).optional().map_err(|e| e.to_string())?;
-        if let Some((todo_id,previous_status)) = previous {
-            let pending_expected: Option<i64> = conn.query_row(
-                "SELECT expected_completed FROM caldav_todo_pending_writes WHERE todo_id=?1",
-                [&todo_id], |row| row.get(0),
-            ).optional().map_err(|e| e.to_string())?;
+                params![account_id, calendar_url, remote_uid, recurrence_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some((todo_id, previous_status)) = previous {
+            let pending_expected: Option<i64> = conn
+                .query_row(
+                    "SELECT expected_completed FROM caldav_todo_pending_writes WHERE todo_id=?1",
+                    [&todo_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
             // QQ can return a pre-PUT snapshot for a while even after it accepts
             // the guarded PUT. Do not interpret this old response as a new user
             // action or silently undo the completion in the local Todo List.
             // Only matching remote status confirms and closes the pending write.
             let confirmed = pending_expected.is_some_and(|wanted| status.unwrap_or(0) == wanted);
             if confirmed {
-                conn.execute("DELETE FROM caldav_todo_pending_writes WHERE todo_id=?1", [&todo_id])
-                    .map_err(|e| e.to_string())?;
+                conn.execute(
+                    "DELETE FROM caldav_todo_pending_writes WHERE todo_id=?1",
+                    [&todo_id],
+                )
+                .map_err(|e| e.to_string())?;
             }
             let allow_remote_transition = pending_expected.is_none() || confirmed;
-            let status_changed = allow_remote_transition && status.is_some() && status != previous_status;
+            let status_changed =
+                allow_remote_transition && status.is_some() && status != previous_status;
             conn.execute(
                 "UPDATE todos SET title=?2,updated_at=datetime('now'),
                  completed=CASE WHEN ?3=1 THEN ?4 ELSE completed END,
@@ -813,16 +877,18 @@ fn mirror_cached_qq_todos(conn: &rusqlite::Connection, account_id: &str) -> Resu
                 "UPDATE caldav_todo_links SET due_at=?2,
                     remote_completed=CASE WHEN ?4=1 THEN ?3 ELSE remote_completed END
                  WHERE todo_id=?1",
-                params![todo_id,due,status,i64::from(allow_remote_transition)],
-            ).map_err(|e| e.to_string())?;
+                params![todo_id, due, status, i64::from(allow_remote_transition)],
+            )
+            .map_err(|e| e.to_string())?;
         } else {
             let todo_id = format!("qq-todo:{remote_id}");
             let completed = status.unwrap_or(0);
             conn.execute(
                 "INSERT INTO todos(id,title,pinned,completed,completed_at)
                  VALUES(?1,?2,0,?3,CASE WHEN ?3=1 THEN datetime('now') ELSE NULL END)",
-                params![todo_id,title,completed],
-            ).map_err(|e| e.to_string())?;
+                params![todo_id, title, completed],
+            )
+            .map_err(|e| e.to_string())?;
             conn.execute(
                 "INSERT INTO caldav_todo_links(todo_id,account_id,calendar_url,remote_uid,recurrence_id,due_at,remote_completed)
                  VALUES(?1,?2,?3,?4,?5,?6,?7)",
@@ -833,19 +899,24 @@ fn mirror_cached_qq_todos(conn: &rusqlite::Connection, account_id: &str) -> Resu
     // A previously marked VEVENT may have been changed back into a normal
     // calendar event. Remove only its linked QQ mirror; never touch local Todos,
     // VTODO mirrors, or entries missing from an incomplete calendar snapshot.
-    let mut old_links = conn.prepare(
-        "SELECT l.todo_id,e.title FROM caldav_todo_links l
+    let mut old_links = conn
+        .prepare(
+            "SELECT l.todo_id,e.title FROM caldav_todo_links l
          JOIN caldav_events e ON e.account_id=l.account_id
            AND e.calendar_url=l.calendar_url AND e.remote_uid=l.remote_uid
            AND e.recurrence_id=l.recurrence_id
          WHERE l.account_id=?1 AND e.remote_uid NOT LIKE 'todo:%'
            AND NOT EXISTS(SELECT 1 FROM caldav_todo_pending_writes p WHERE p.todo_id=l.todo_id)",
-    ).map_err(|e| e.to_string())?;
-    let entries = old_links.query_map([account_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    }).map_err(|e| e.to_string())?;
+        )
+        .map_err(|e| e.to_string())?;
+    let entries = old_links
+        .query_map([account_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
     let no_longer_tasks: Vec<String> = entries
-        .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?
         .into_iter()
         .filter_map(|(id, title)| marked_event_todo(&title).is_none().then_some(id))
         .collect();
@@ -862,17 +933,27 @@ fn mirror_cached_qq_todos(conn: &rusqlite::Connection, account_id: &str) -> Resu
 
 #[tauri::command]
 pub fn calendar_account_todo_sync_set(
-    state: State<'_, AppState>, account_id: String, enabled: bool,
+    state: State<'_, AppState>,
+    account_id: String,
+    enabled: bool,
 ) -> Result<usize, String> {
     let pool = state.pool();
     let mut conn = pool.get().map_err(|e| e.to_string())?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    let updated = tx.execute(
-        "UPDATE caldav_accounts SET todo_sync_enabled=?2 WHERE id=?1",
-        params![account_id,i64::from(enabled)],
-    ).map_err(|e| e.to_string())?;
-    if updated != 1 { return Err("QQ 日历账户不存在".into()); }
-    let mirrored = if enabled { mirror_cached_qq_todos(&tx, &account_id)? } else { 0 };
+    let updated = tx
+        .execute(
+            "UPDATE caldav_accounts SET todo_sync_enabled=?2 WHERE id=?1",
+            params![account_id, i64::from(enabled)],
+        )
+        .map_err(|e| e.to_string())?;
+    if updated != 1 {
+        return Err("QQ 日历账户不存在".into());
+    }
+    let mirrored = if enabled {
+        mirror_cached_qq_todos(&tx, &account_id)?
+    } else {
+        0
+    };
     tx.commit().map_err(|e| e.to_string())?;
     Ok(mirrored)
 }
@@ -932,14 +1013,21 @@ fn linked_qq_todo(state: &AppState, todo_id: &str) -> Result<LinkedQqTodo, Strin
          JOIN caldav_accounts a ON a.id=e.account_id AND a.enabled=1 AND a.todo_sync_enabled=1
          WHERE l.todo_id=?1",
         [todo_id],
-        |row| Ok(LinkedQqTodo {
-            remote_id: row.get(0)?, account_id: row.get(1)?,
-            calendar_url: row.get(2)?, href: row.get(3)?, uid: row.get(4)?,
-            etag: row.get(5)?, recurrence_id: row.get(6)?,
-            completed: row.get::<_, i64>(7)? != 0,
-            pending: row.get::<_, i64>(8)? != 0,
-        }),
-    ).map_err(|_| "QQ 待办不存在、同步开关已关闭，或日历缓存已过期，请先同步".into())
+        |row| {
+            Ok(LinkedQqTodo {
+                remote_id: row.get(0)?,
+                account_id: row.get(1)?,
+                calendar_url: row.get(2)?,
+                href: row.get(3)?,
+                uid: row.get(4)?,
+                etag: row.get(5)?,
+                recurrence_id: row.get(6)?,
+                completed: row.get::<_, i64>(7)? != 0,
+                pending: row.get::<_, i64>(8)? != 0,
+            })
+        },
+    )
+    .map_err(|_| "QQ 待办不存在、同步开关已关闭，或日历缓存已过期，请先同步".into())
 }
 
 fn commit_qq_todo_completion(
@@ -953,35 +1041,51 @@ fn commit_qq_todo_completion(
     let mut conn = pool.get().map_err(|e| e.to_string())?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     // Force refresh before any next write: server assigned a NEW ETag to this PUT.
-    let count = tx.execute(
-        "UPDATE caldav_events
+    let count = tx
+        .execute(
+            "UPDATE caldav_events
          SET title=COALESCE(?2,title),
              remote_completed=CASE WHEN remote_uid LIKE 'todo:%' THEN ?3 ELSE NULL END,
              remote_etag=''
          WHERE id=?1 AND remote_etag=?4",
-        params![remote.remote_id,event_title,i64::from(completed),remote.etag],
-    ).map_err(|e| e.to_string())?;
-    if count != 1 { return Err("远程已修改，但本地日历缓存发生变化，请重新同步".into()); }
-    let todo_title = event_title.and_then(|title| marked_event_todo(title).map(|(_, clean)| clean.to_string()));
-    let changed = tx.execute(
-        "UPDATE todos SET title=COALESCE(?3,title),completed=?2,
+            params![
+                remote.remote_id,
+                event_title,
+                i64::from(completed),
+                remote.etag
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    if count != 1 {
+        return Err("远程已修改，但本地日历缓存发生变化，请重新同步".into());
+    }
+    let todo_title =
+        event_title.and_then(|title| marked_event_todo(title).map(|(_, clean)| clean.to_string()));
+    let changed = tx
+        .execute(
+            "UPDATE todos SET title=COALESCE(?3,title),completed=?2,
                  completed_at=CASE WHEN ?2=1 THEN datetime('now') ELSE NULL END,
                  updated_at=datetime('now') WHERE id=?1",
-        params![todo_id,i64::from(completed),todo_title],
-    ).map_err(|e| e.to_string())?;
-    if changed != 1 { return Err("QQ 待办对应的本地条目已被删除".into()); }
+            params![todo_id, i64::from(completed), todo_title],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed != 1 {
+        return Err("QQ 待办对应的本地条目已被删除".into());
+    }
     tx.execute(
         "UPDATE caldav_todo_links SET remote_completed=?2 WHERE todo_id=?1",
-        params![todo_id,i64::from(completed)],
-    ).map_err(|e| e.to_string())?;
+        params![todo_id, i64::from(completed)],
+    )
+    .map_err(|e| e.to_string())?;
     tx.execute(
         "INSERT INTO caldav_todo_pending_writes(todo_id,expected_completed,prior_etag)
          VALUES(?1,?2,?3)
          ON CONFLICT(todo_id) DO UPDATE SET
          expected_completed=excluded.expected_completed,
          prior_etag=excluded.prior_etag,submitted_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
-        params![todo_id,i64::from(completed),remote.etag],
-    ).map_err(|e| e.to_string())?;
+        params![todo_id, i64::from(completed), remote.etag],
+    )
+    .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     super::planning::query_todo(&conn, todo_id)
 }
@@ -1011,11 +1115,18 @@ pub async fn calendar_qq_todo_toggle(
     if linked.href.is_empty() || linked.etag.is_empty() {
         return Err("QQ 待办缺少可写资源或 ETag，请先在日历页面同步一次".into());
     }
-    let (email, password) = credentials_for_collection(&state, &linked.account_id, &linked.calendar_url)?;
+    let (email, password) =
+        credentials_for_collection(&state, &linked.account_id, &linked.calendar_url)?;
     let event_title = caldav::set_remote_task_completion(
-        &email, &password, &linked.calendar_url, &linked.href,
-        &linked.uid, &linked.etag, completed,
-    ).await?;
+        &email,
+        &password,
+        &linked.calendar_url,
+        &linked.href,
+        &linked.uid,
+        &linked.etag,
+        completed,
+    )
+    .await?;
     // The PUT succeeded. Never retry it automatically even if a cache update
     // fails; a subsequent calendar sync can recover the authoritative state.
     let local = commit_qq_todo_completion(&state, &id, &linked, completed, event_title.as_deref());
@@ -1028,7 +1139,9 @@ pub async fn calendar_qq_todo_toggle(
                 let pool = state.pool();
                 let conn = pool.get().map_err(|e| e.to_string())?;
                 super::planning::query_todo(&conn, &id)?
-            } else { item }
+            } else {
+                item
+            }
         }
         Err(local_error) => {
             if refresh.is_err() {
@@ -1036,8 +1149,9 @@ pub async fn calendar_qq_todo_toggle(
             }
             let pool = state.pool();
             let conn = pool.get().map_err(|e| e.to_string())?;
-            super::planning::query_todo(&conn, &id).map_err(|error|
-                format!("QQ 服务器已完成修改，本地待办仍未刷新：{error}。请手动同步。"))?
+            super::planning::query_todo(&conn, &id).map_err(|error| {
+                format!("QQ 服务器已完成修改，本地待办仍未刷新：{error}。请手动同步。")
+            })?
         }
     };
     let warning = match refresh {
@@ -1129,42 +1243,74 @@ mod tests {
         let conn = pool.get().unwrap();
         conn.execute(
             "INSERT INTO caldav_accounts(id,email,credential_target,todo_sync_enabled)
-             VALUES('account','test@qq.com','cred',1)", [],
-        ).unwrap();
+             VALUES('account','test@qq.com','cred',1)",
+            [],
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO caldav_events(id,account_id,calendar_url,remote_uid,title,start_at,remote_completed)
              VALUES('remote','account','https://dav.qq.com/calendar/a/','todo:uid-1','提醒 · 实验数据','',0)", [],
         ).unwrap();
         mirror_cached_qq_todos(&conn, "account").unwrap();
         mirror_cached_qq_todos(&conn, "account").unwrap();
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM todos WHERE id='qq-todo:remote'", [], |row| row.get(0),
-        ).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM todos WHERE id='qq-todo:remote'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(count, 1);
         // Local done must not be reverted by unchanged QQ STATUS=NEEDS-ACTION.
-        conn.execute("UPDATE todos SET completed=1 WHERE id='qq-todo:remote'", []).unwrap();
+        conn.execute("UPDATE todos SET completed=1 WHERE id='qq-todo:remote'", [])
+            .unwrap();
         mirror_cached_qq_todos(&conn, "account").unwrap();
-        let done: i64 = conn.query_row(
-            "SELECT completed FROM todos WHERE id='qq-todo:remote'", [], |row| row.get(0),
-        ).unwrap();
+        let done: i64 = conn
+            .query_row(
+                "SELECT completed FROM todos WHERE id='qq-todo:remote'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(done, 1);
         // Real server transition from NEEDS-ACTION -> COMPLETED -> NEEDS-ACTION is applied.
-        conn.execute("UPDATE caldav_events SET remote_completed=1 WHERE id='remote'", []).unwrap();
+        conn.execute(
+            "UPDATE caldav_events SET remote_completed=1 WHERE id='remote'",
+            [],
+        )
+        .unwrap();
         mirror_cached_qq_todos(&conn, "account").unwrap();
-        conn.execute("UPDATE caldav_events SET remote_completed=0 WHERE id='remote'", []).unwrap();
+        conn.execute(
+            "UPDATE caldav_events SET remote_completed=0 WHERE id='remote'",
+            [],
+        )
+        .unwrap();
         mirror_cached_qq_todos(&conn, "account").unwrap();
-        let done: i64 = conn.query_row(
-            "SELECT completed FROM todos WHERE id='qq-todo:remote'", [], |row| row.get(0),
-        ).unwrap();
+        let done: i64 = conn
+            .query_row(
+                "SELECT completed FROM todos WHERE id='qq-todo:remote'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(done, 0);
     }
 
     #[test]
     fn evminders_markers_are_explicit_and_strip_only_status() {
-        assert_eq!(marked_event_todo("⭕完成建模设计"), Some((false, "完成建模设计")));
+        assert_eq!(
+            marked_event_todo("⭕完成建模设计"),
+            Some((false, "完成建模设计"))
+        );
         assert_eq!(marked_event_todo("⭕ 八点购物"), Some((false, "八点购物")));
-        assert_eq!(marked_event_todo("✔️ 确定复刻材料"), Some((true, "确定复刻材料")));
-        assert_eq!(marked_event_todo("✅ 精读Science"), Some((true, "精读Science")));
+        assert_eq!(
+            marked_event_todo("✔️ 确定复刻材料"),
+            Some((true, "确定复刻材料"))
+        );
+        assert_eq!(
+            marked_event_todo("✅ 精读Science"),
+            Some((true, "精读Science"))
+        );
         assert_eq!(marked_event_todo("☑️ 已完成"), Some((true, "已完成")));
         assert_eq!(marked_event_todo("普通会议"), None);
         assert_eq!(marked_event_todo("项目⭕展示"), None);
@@ -1176,8 +1322,12 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let pool = crate::db::create_pool(directory.path()).unwrap();
         let conn = pool.get().unwrap();
-        conn.execute("INSERT INTO caldav_accounts(id,email,credential_target,todo_sync_enabled)
-                      VALUES('account','test@qq.com','cred',1)", []).unwrap();
+        conn.execute(
+            "INSERT INTO caldav_accounts(id,email,credential_target,todo_sync_enabled)
+                      VALUES('account','test@qq.com','cred',1)",
+            [],
+        )
+        .unwrap();
         let url = "https://dav.qq.com/calendar/a/";
         conn.execute(
             "INSERT INTO caldav_events(id,account_id,calendar_url,remote_uid,title,start_at,end_at)
@@ -1188,43 +1338,74 @@ mod tests {
             "INSERT INTO caldav_events(id,account_id,calendar_url,remote_uid,title,start_at)
              VALUES('task2','account',?1,'ev-2','✔️ 确定复刻材料','2026-10-19T00:00:00')",
             [url],
-        ).unwrap();
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO caldav_events(id,account_id,calendar_url,remote_uid,title,start_at)
              VALUES('meeting','account',?1,'ev-3','普通会议','2026-10-19T10:00:00')",
             [url],
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(mirror_cached_qq_todos(&conn, "account").unwrap(), 2);
         assert_eq!(mirror_cached_qq_todos(&conn, "account").unwrap(), 2);
         let rows: Vec<(String, i64, Option<String>)> = {
-            let mut stmt = conn.prepare(
-                "SELECT t.title,t.completed,l.due_at FROM todos t
-                 JOIN caldav_todo_links l ON t.id=l.todo_id ORDER BY t.title"
-            ).unwrap();
-            let mapped = stmt.query_map([], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))
+            let mut stmt = conn
+                .prepare(
+                    "SELECT t.title,t.completed,l.due_at FROM todos t
+                 JOIN caldav_todo_links l ON t.id=l.todo_id ORDER BY t.title",
+                )
                 .unwrap();
-            mapped.collect::<Result<Vec<_>,_>>().unwrap()
+            let mapped = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap();
+            mapped.collect::<Result<Vec<_>, _>>().unwrap()
         };
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0], ("完成建模设计".into(),0,Some("2026-10-19T00:00:00".into())));
-        assert_eq!(rows[1], ("确定复刻材料".into(),1,Some("2026-10-19T00:00:00".into())));
+        assert_eq!(
+            rows[0],
+            ("完成建模设计".into(), 0, Some("2026-10-19T00:00:00".into()))
+        );
+        assert_eq!(
+            rows[1],
+            ("确定复刻材料".into(), 1, Some("2026-10-19T00:00:00".into()))
+        );
         // Remote emoji transition updates the same Todo id, not a duplicate.
-        conn.execute("UPDATE caldav_events SET title='✔️ 完成建模设计' WHERE id='task1'", []).unwrap();
+        conn.execute(
+            "UPDATE caldav_events SET title='✔️ 完成建模设计' WHERE id='task1'",
+            [],
+        )
+        .unwrap();
         assert_eq!(mirror_cached_qq_todos(&conn, "account").unwrap(), 2);
-        let status: i64 = conn.query_row(
-            "SELECT completed FROM todos WHERE id='qq-todo:task1'", [], |row| row.get(0),
-        ).unwrap();
-        assert_eq!(status,1);
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM todos", [], |row| row.get(0)).unwrap();
-        assert_eq!(count,2);
+        let status: i64 = conn
+            .query_row(
+                "SELECT completed FROM todos WHERE id='qq-todo:task1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, 1);
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM todos", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
         // When the user converts a linked marked event to a normal event,
         // it must disappear from Todo without changing any independent task.
-        conn.execute("UPDATE caldav_events SET title='普通会议' WHERE id='task1'", []).unwrap();
+        conn.execute(
+            "UPDATE caldav_events SET title='普通会议' WHERE id='task1'",
+            [],
+        )
+        .unwrap();
         assert_eq!(mirror_cached_qq_todos(&conn, "account").unwrap(), 1);
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM todos", [], |row| row.get(0)).unwrap();
-        assert_eq!(count,1);
-        let link_count: i64 = conn.query_row("SELECT COUNT(*) FROM caldav_todo_links", [], |row| row.get(0)).unwrap();
-        assert_eq!(link_count,1);
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM todos", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        let link_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM caldav_todo_links", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(link_count, 1);
     }
 
     #[test]
@@ -1232,42 +1413,74 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let pool = crate::db::create_pool(directory.path()).unwrap();
         let conn = pool.get().unwrap();
-        conn.execute("INSERT INTO caldav_accounts(id,email,credential_target,todo_sync_enabled)
-                      VALUES('account','test@qq.com','cred',1)", []).unwrap();
+        conn.execute(
+            "INSERT INTO caldav_accounts(id,email,credential_target,todo_sync_enabled)
+                      VALUES('account','test@qq.com','cred',1)",
+            [],
+        )
+        .unwrap();
         let url = "https://dav.qq.com/calendar/a/";
         conn.execute("INSERT INTO caldav_events(id,account_id,calendar_url,remote_uid,title,start_at,remote_etag)
                       VALUES('e','account',?1,'uid','⭕ 购买材料','2026-10-19T00:00:00','etag-old')",
                      [url]).unwrap();
         mirror_cached_qq_todos(&conn, "account").unwrap();
-        conn.execute("UPDATE todos SET completed=1 WHERE id='qq-todo:e'", []).unwrap();
-        conn.execute("UPDATE caldav_todo_links SET remote_completed=1 WHERE todo_id='qq-todo:e'", []).unwrap();
-        conn.execute("INSERT INTO caldav_todo_pending_writes(todo_id,expected_completed,prior_etag)
-                      VALUES('qq-todo:e',1,'etag-old')", []).unwrap();
+        conn.execute("UPDATE todos SET completed=1 WHERE id='qq-todo:e'", [])
+            .unwrap();
+        conn.execute(
+            "UPDATE caldav_todo_links SET remote_completed=1 WHERE todo_id='qq-todo:e'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO caldav_todo_pending_writes(todo_id,expected_completed,prior_etag)
+                      VALUES('qq-todo:e',1,'etag-old')",
+            [],
+        )
+        .unwrap();
         // The next REPORT still reflects the old server representation.
         mirror_cached_qq_todos(&conn, "account").unwrap();
-        let (done, pending): (i64,i64) = conn.query_row(
-            "SELECT t.completed,EXISTS(SELECT 1 FROM caldav_todo_pending_writes p
+        let (done, pending): (i64, i64) = conn
+            .query_row(
+                "SELECT t.completed,EXISTS(SELECT 1 FROM caldav_todo_pending_writes p
                   WHERE p.todo_id=t.id) FROM todos t WHERE t.id='qq-todo:e'",
-            [], |row| Ok((row.get(0)?,row.get(1)?)),
-        ).unwrap();
-        assert_eq!((done,pending), (1,1));
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((done, pending), (1, 1));
         // Only an observed matching server state resolves pending.
-        conn.execute("UPDATE caldav_events SET title='✔️ 购买材料',remote_etag='etag-new'
-                      WHERE id='e'", []).unwrap();
+        conn.execute(
+            "UPDATE caldav_events SET title='✔️ 购买材料',remote_etag='etag-new'
+                      WHERE id='e'",
+            [],
+        )
+        .unwrap();
         mirror_cached_qq_todos(&conn, "account").unwrap();
-        let (done, pending): (i64,i64) = conn.query_row(
-            "SELECT t.completed,EXISTS(SELECT 1 FROM caldav_todo_pending_writes p
+        let (done, pending): (i64, i64) = conn
+            .query_row(
+                "SELECT t.completed,EXISTS(SELECT 1 FROM caldav_todo_pending_writes p
                   WHERE p.todo_id=t.id) FROM todos t WHERE t.id='qq-todo:e'",
-            [], |row| Ok((row.get(0)?,row.get(1)?)),
-        ).unwrap();
-        assert_eq!((done,pending), (1,0));
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((done, pending), (1, 0));
         // Once confirmed, an actual external change may flow back as usual.
-        conn.execute("UPDATE caldav_events SET title='⭕ 购买材料',remote_etag='etag-newer'
-                      WHERE id='e'", []).unwrap();
+        conn.execute(
+            "UPDATE caldav_events SET title='⭕ 购买材料',remote_etag='etag-newer'
+                      WHERE id='e'",
+            [],
+        )
+        .unwrap();
         mirror_cached_qq_todos(&conn, "account").unwrap();
-        let done: i64 = conn.query_row("SELECT completed FROM todos WHERE id='qq-todo:e'",
-            [], |row| row.get(0)).unwrap();
-        assert_eq!(done,0);
+        let done: i64 = conn
+            .query_row(
+                "SELECT completed FROM todos WHERE id='qq-todo:e'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(done, 0);
     }
 
     #[test]

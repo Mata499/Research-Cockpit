@@ -388,7 +388,11 @@ fn parse_ics(body: &str, calendar_url: &str) -> Result<(Vec<RemoteEvent>, usize)
             }
             // A VTODO may have DUE without DTSTART. Such reminders appear on the due date.
             let start_field = get("DTSTART").or_else(|| {
-                if event_kind == "VTODO" { get("DUE") } else { None }
+                if event_kind == "VTODO" {
+                    get("DUE")
+                } else {
+                    None
+                }
             });
             // VTODO is valid without DTSTART/DUE; it belongs in Todo List,
             // but has no calendar date. Never invent a due date for it.
@@ -430,7 +434,9 @@ fn parse_ics(body: &str, calendar_url: &str) -> Result<(Vec<RemoteEvent>, usize)
                     _ if get("COMPLETED").is_some() => Some(true),
                     _ => None,
                 }
-            } else { None };
+            } else {
+                None
+            };
             events.push(RemoteEvent {
                 calendar_url: calendar_url.into(),
                 uid,
@@ -1264,7 +1270,9 @@ mod tests {
             <D:href>/calendar/a/pickup.ics</D:href>
             <D:propstat><D:prop><D:getetag>"tag1"</D:getetag></D:prop></D:propstat>
             </D:response></D:multistatus>"#;
-        let row = write_report_resource(xml, &calendar, &resource).unwrap().unwrap();
+        let row = write_report_resource(xml, &calendar, &resource)
+            .unwrap()
+            .unwrap();
         assert_eq!(row.etag, "\"tag1\"");
         assert!(!valid_write_ics(&row.calendar_data));
     }
@@ -1280,7 +1288,9 @@ mod tests {
           <D:response><D:href>/calendar/a/pickup.ics</D:href><D:propstat><D:prop>
             <D:getetag>"right"</D:getetag><C:calendar-data>BEGIN:VCALENDAR&#13;&#10;BEGIN:VEVENT&#13;&#10;UID:pickup&#13;&#10;SUMMARY:⭕ 取快递&#13;&#10;DTSTART;VALUE=DATE:20261020&#13;&#10;END:VEVENT&#13;&#10;END:VCALENDAR</C:calendar-data>
           </D:prop></D:propstat></D:response></D:multistatus>"#;
-        let row = write_report_resource(xml, &calendar, &resource).unwrap().unwrap();
+        let row = write_report_resource(xml, &calendar, &resource)
+            .unwrap()
+            .unwrap();
         assert_eq!(row.etag, "\"right\"");
         assert!(valid_write_ics(&row.calendar_data));
         assert!(!write_collection_query(false).contains("VTODO"));
@@ -1295,8 +1305,12 @@ mod tests {
             <D:response><D:href>/calendar/a/another.ics</D:href><D:propstat><D:prop>
             <D:getetag>"tag1"</D:getetag><C:calendar-data>BEGIN:VCALENDAR&#13;&#10;BEGIN:VEVENT&#13;&#10;END:VEVENT&#13;&#10;END:VCALENDAR</C:calendar-data>
             </D:prop></D:propstat></D:response></D:multistatus>"#;
-        assert!(write_report_resource(xml, &calendar, &resource).unwrap().is_none());
-        assert!(valid_write_ics("BEGIN:VCALENDAR&#13;&#10;BEGIN:VEVENT&#13;&#10;END:VEVENT&#13;&#10;END:VCALENDAR"));
+        assert!(write_report_resource(xml, &calendar, &resource)
+            .unwrap()
+            .is_none());
+        assert!(valid_write_ics(
+            "BEGIN:VCALENDAR&#13;&#10;BEGIN:VEVENT&#13;&#10;END:VEVENT&#13;&#10;END:VCALENDAR"
+        ));
         assert!(!valid_write_ics("<html>login required</html>"));
     }
 }
@@ -1508,13 +1522,16 @@ struct TaskCompletionPatch {
 
 fn task_emoji_title(title: &str) -> Option<&str> {
     let title = title.trim_start();
-    const MARKERS: [&str; 9] = [
-        "✔️", "☑️", "✅", "✔", "☑", "✓", "⭕️", "⭕", "🔘",
-    ];
+    const MARKERS: [&str; 9] = ["✔️", "☑️", "✅", "✔", "☑", "✓", "⭕️", "⭕", "🔘"];
     MARKERS.iter().find_map(|marker| {
         title.strip_prefix(*marker).and_then(|rest| {
-            let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '：' || c == ':');
-            if rest.is_empty() { None } else { Some(rest) }
+            let rest =
+                rest.trim_start_matches(|c: char| c.is_whitespace() || c == '：' || c == ':');
+            if rest.is_empty() {
+                None
+            } else {
+                Some(rest)
+            }
         })
     })
 }
@@ -1532,25 +1549,50 @@ fn change_task_completion_ics(
     let end_tag = format!("END:{expected_kind}");
     // Multiple VEVENT/VTODO in one resource, including recurrence expansions,
     // must never be overwritten by a single-task status update.
-    if lines.iter().filter(|line| line.as_str() == "BEGIN:VEVENT" || line.as_str() == "BEGIN:VTODO").count() != 1 {
+    if lines
+        .iter()
+        .filter(|line| line.as_str() == "BEGIN:VEVENT" || line.as_str() == "BEGIN:VTODO")
+        .count()
+        != 1
+    {
         return Err("日历资源包含多个事件/待办，无法安全更新完成状态".into());
     }
-    let start = lines.iter().position(|line| line.as_str() == start_tag.as_str())
+    let start = lines
+        .iter()
+        .position(|line| line.as_str() == start_tag.as_str())
         .ok_or("远程待办类型与本地记录不一致，请先同步")?;
-    let end = lines.iter().position(|line| line.as_str() == end_tag.as_str())
+    let end = lines
+        .iter()
+        .position(|line| line.as_str() == end_tag.as_str())
         .ok_or("远程待办缺少结束标记")?;
-    if end <= start { return Err("远程待办结构错误".into()); }
+    if end <= start {
+        return Err("远程待办结构错误".into());
+    }
     let mut depth = 1usize;
     let mut remote_uids = Vec::new();
     let mut summary = Vec::new();
     let mut status = Vec::new();
     for line in &lines[start + 1..end] {
-        if line.starts_with("BEGIN:") { depth += 1; continue; }
-        if line.starts_with("END:") { depth = depth.saturating_sub(1); continue; }
-        if depth != 1 { continue; }
-        if let Some((_, value)) = ics_value(line, "UID") { remote_uids.push(value); }
-        if let Some((_, value)) = ics_value(line, "SUMMARY") { summary.push(unescape_ics(&value)); }
-        if let Some((_, value)) = ics_value(line, "STATUS") { status.push(value); }
+        if line.starts_with("BEGIN:") {
+            depth += 1;
+            continue;
+        }
+        if line.starts_with("END:") {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        if depth != 1 {
+            continue;
+        }
+        if let Some((_, value)) = ics_value(line, "UID") {
+            remote_uids.push(value);
+        }
+        if let Some((_, value)) = ics_value(line, "SUMMARY") {
+            summary.push(unescape_ics(&value));
+        }
+        if let Some((_, value)) = ics_value(line, "STATUS") {
+            status.push(value);
+        }
         for name in ["RRULE", "RDATE", "EXDATE", "RECURRENCE-ID"] {
             if ics_value(line, name).is_some() {
                 return Err("重复日程/周期实例暂不支持直接回写完成状态".into());
@@ -1560,7 +1602,10 @@ fn change_task_completion_ics(
     if remote_uids.len() != 1 || remote_uids[0] != uid {
         return Err("远程 UID 与本地待办不符，为防止误修改已停止同步".into());
     }
-    if status.iter().any(|value| value.eq_ignore_ascii_case("CANCELLED")) {
+    if status
+        .iter()
+        .any(|value| value.eq_ignore_ascii_case("CANCELLED"))
+    {
         return Err("QQ 日历中该待办已取消，请先同步".into());
     }
     if is_todo && status.len() > 1 {
@@ -1572,36 +1617,70 @@ fn change_task_completion_ics(
         if summary.len() != 1 {
             return Err("QQ 日程缺少唯一标题，无法识别 EVminders 状态".into());
         }
-        let task_title = task_emoji_title(&summary[0])
-            .ok_or("QQ 日程不再带有 EVminders 待办标记，请先同步")?;
-        Some(format!("{} {task_title}", if completed { "✔️" } else { "⭕" }))
+        let task_title =
+            task_emoji_title(&summary[0]).ok_or("QQ 日程不再带有 EVminders 待办标记，请先同步")?;
+        Some(format!(
+            "{} {task_title}",
+            if completed { "✔️" } else { "⭕" }
+        ))
     };
 
     let utc = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let mut changed = Vec::with_capacity(lines.len() + 3);
     let mut depth = 0usize;
     for (index, line) in lines.iter().enumerate() {
-        if index == start { depth = 1; changed.push(line.clone()); continue; }
+        if index == start {
+            depth = 1;
+            changed.push(line.clone());
+            continue;
+        }
         if index == end {
             if is_todo {
-                changed.push(format!("STATUS:{}", if completed { "COMPLETED" } else { "NEEDS-ACTION" }));
-                changed.push(format!("PERCENT-COMPLETE:{}", if completed { 100 } else { 0 }));
-                if completed { changed.push(format!("COMPLETED:{utc}")); }
+                changed.push(format!(
+                    "STATUS:{}",
+                    if completed {
+                        "COMPLETED"
+                    } else {
+                        "NEEDS-ACTION"
+                    }
+                ));
+                changed.push(format!(
+                    "PERCENT-COMPLETE:{}",
+                    if completed { 100 } else { 0 }
+                ));
+                if completed {
+                    changed.push(format!("COMPLETED:{utc}"));
+                }
             }
             changed.push(line.clone());
             depth = 0;
             continue;
         }
         if index > start && index < end {
-            if line.starts_with("BEGIN:") { depth += 1; changed.push(line.clone()); continue; }
-            if line.starts_with("END:") { depth = depth.saturating_sub(1); changed.push(line.clone()); continue; }
+            if line.starts_with("BEGIN:") {
+                depth += 1;
+                changed.push(line.clone());
+                continue;
+            }
+            if line.starts_with("END:") {
+                depth = depth.saturating_sub(1);
+                changed.push(line.clone());
+                continue;
+            }
             if depth == 1 {
-                if is_todo && ["STATUS", "PERCENT-COMPLETE", "COMPLETED"].iter().any(|name| ics_value(line, name).is_some()) {
+                if is_todo
+                    && ["STATUS", "PERCENT-COMPLETE", "COMPLETED"]
+                        .iter()
+                        .any(|name| ics_value(line, name).is_some())
+                {
                     continue;
                 }
                 if !is_todo && ics_value(line, "SUMMARY").is_some() {
                     let (name, _) = line.split_once(':').ok_or("QQ 日程标题格式错误")?;
-                    changed.push(format!("{name}:{}", ics_escape(event_title.as_deref().unwrap_or_default())));
+                    changed.push(format!(
+                        "{name}:{}",
+                        ics_escape(event_title.as_deref().unwrap_or_default())
+                    ));
                     continue;
                 }
             }
@@ -1609,7 +1688,12 @@ fn change_task_completion_ics(
         changed.push(line.clone());
     }
     Ok(TaskCompletionPatch {
-        body: changed.iter().map(|line| folded_line(line)).collect::<Vec<_>>().join("\r\n") + "\r\n",
+        body: changed
+            .iter()
+            .map(|line| folded_line(line))
+            .collect::<Vec<_>>()
+            .join("\r\n")
+            + "\r\n",
         event_title,
     })
 }
@@ -1630,12 +1714,22 @@ pub async fn set_remote_task_completion(
     }
     let (calendar, resource) = guarded_resource(calendar_url, resource_href)?;
     let client = writable_http_client()?;
-    let (original, current_etag) = fetch_for_write(&client, username, password, &calendar, &resource, uid).await?;
+    let (original, current_etag) =
+        fetch_for_write(&client, username, password, &calendar, &resource, uid).await?;
     if current_etag != cached_etag {
         return Err("QQ 待办已被其他设备修改，请先点击“立即同步”后再操作".into());
     }
     let patch = change_task_completion_ics(&original, uid, completed)?;
-    send_write(&client, Method::PUT, &resource, username, password, Some(&current_etag), Some(patch.body)).await?;
+    send_write(
+        &client,
+        Method::PUT,
+        &resource,
+        username,
+        password,
+        Some(&current_etag),
+        Some(patch.body),
+    )
+    .await?;
     Ok(patch.event_title)
 }
 
@@ -1669,9 +1763,9 @@ fn write_report_resource(
 ) -> Result<Option<DavResponse>, String> {
     // A collection query can have many rows; match the *exact* resource URI.
     // Do not guess a URL from UID, SUMMARY or an arbitrary response row.
-    Ok(parse_multistatus(xml)?.into_iter().find(|row| {
-        safe_qq_url(calendar.as_str(), &row.href).ok().as_ref() == Some(resource)
-    }))
+    Ok(parse_multistatus(xml)?
+        .into_iter()
+        .find(|row| safe_qq_url(calendar.as_str(), &row.href).ok().as_ref() == Some(resource)))
 }
 
 // Collection-level calendar-query is already used by normal QQ sync. In
@@ -1680,11 +1774,13 @@ fn write_report_resource(
 // component kind so that tasks and ordinary events are handled separately.
 fn write_collection_query(is_todo: bool) -> String {
     let kind = if is_todo { "VTODO" } else { "VEVENT" };
-    format!(r#"<?xml version="1.0" encoding="UTF-8"?>
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
 <C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
 <D:prop><D:getetag/><C:calendar-data/></D:prop>
 <C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="{kind}"/></C:comp-filter></C:filter>
-</C:calendar-query>"#)
+</C:calendar-query>"#
+    )
 }
 
 fn valid_write_ics(body: &str) -> bool {
@@ -1706,13 +1802,21 @@ async fn resource_etag_for_write(
     const ETAG_PROPFIND: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <D:propfind xmlns:D="DAV:"><D:prop><D:getetag/></D:prop></D:propfind>"#;
     if let Ok(xml) = request(
-        client, "PROPFIND", resource, username, password, "0", ETAG_PROPFIND,
-    ).await {
+        client,
+        "PROPFIND",
+        resource,
+        username,
+        password,
+        "0",
+        ETAG_PROPFIND,
+    )
+    .await
+    {
         if let Ok(rows) = parse_multistatus(&xml) {
             if let Some(tag) = rows.into_iter().find_map(|row| {
                 (safe_qq_url(resource.as_str(), &row.href).ok().as_ref() == Some(resource)
                     && !row.etag.trim().is_empty())
-                    .then(|| row.etag.trim().to_string())
+                .then(|| row.etag.trim().to_string())
             }) {
                 return Some(tag);
             }
@@ -1726,7 +1830,9 @@ async fn resource_etag_for_write(
         .await
     {
         if response.status().is_success() {
-            return response.headers().get(header::ETAG)
+            return response
+                .headers()
+                .get(header::ETAG)
                 .and_then(|value| value.to_str().ok())
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
@@ -1756,8 +1862,11 @@ async fn fetch_for_write(
                 }
             }
         }
-        Err(error) if ["HTTP 400", "HTTP 404", "HTTP 405", "HTTP 415", "HTTP 501"]
-            .iter().any(|status| error.contains(status)) => {
+        Err(error)
+            if ["HTTP 400", "HTTP 404", "HTTP 405", "HTTP 415", "HTTP 501"]
+                .iter()
+                .any(|status| error.contains(status)) =>
+        {
             // Some QQ collections cannot answer a single-resource multiget.
         }
         Err(error) => return Err(error),
@@ -1775,7 +1884,17 @@ async fn fetch_for_write(
     // Restrict the lookup to exactly the same href; a matching title or UID is
     // not proof that a different resource is safe to overwrite.
     let query_body = write_collection_query(expected_uid.starts_with("todo:"));
-    match request(client, "REPORT", calendar, username, password, "1", &query_body).await {
+    match request(
+        client,
+        "REPORT",
+        calendar,
+        username,
+        password,
+        "1",
+        &query_body,
+    )
+    .await
+    {
         Ok(xml) => {
             if let Some(row) = write_report_resource(&xml, calendar, resource)? {
                 if valid_write_ics(&row.calendar_data) {
@@ -1788,7 +1907,9 @@ async fn fetch_for_write(
                     }
                     // Do not guess from the cached ETag. The caller verifies
                     // this fresh value against its cache before conditional PUT.
-                    if let Some(live_etag) = resource_etag_for_write(client, username, password, resource).await {
+                    if let Some(live_etag) =
+                        resource_etag_for_write(client, username, password, resource).await
+                    {
                         eprintln!("[QQ-CALDAV-WRITE] collection-query recovered body; resource properties provided etag");
                         return Ok((row.calendar_data, live_etag));
                     }
@@ -1800,8 +1921,11 @@ async fn fetch_for_write(
                 eprintln!("[QQ-CALDAV-WRITE] collection-query did not include exact href");
             }
         }
-        Err(error) if ["HTTP 400", "HTTP 404", "HTTP 405", "HTTP 415", "HTTP 501"]
-            .iter().any(|status| error.contains(status)) => {
+        Err(error)
+            if ["HTTP 400", "HTTP 404", "HTTP 405", "HTTP 415", "HTTP 501"]
+                .iter()
+                .any(|status| error.contains(status)) =>
+        {
             eprintln!("[QQ-CALDAV-WRITE] collection-query unsupported; trying GET");
         }
         Err(error) => return Err(error),
@@ -1827,10 +1951,15 @@ async fn fetch_for_write(
             status.as_u16(),
         ));
     }
-    if response.content_length().is_some_and(|length| length > MAX_RESPONSE_BYTES as u64) {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+    {
         return Err("QQ 日程内容过大，为安全起见未写入".into());
     }
-    let get_etag = response.headers().get(header::ETAG)
+    let get_etag = response
+        .headers()
+        .get(header::ETAG)
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
         .unwrap_or_default()
@@ -1839,8 +1968,8 @@ async fn fetch_for_write(
     if bytes.len() > MAX_RESPONSE_BYTES {
         return Err("QQ 日程内容过大，为安全起见未写入".into());
     }
-    let get_body = String::from_utf8(bytes.to_vec())
-        .map_err(|_| "QQ 日程内容编码非 UTF-8，已停止写入")?;
+    let get_body =
+        String::from_utf8(bytes.to_vec()).map_err(|_| "QQ 日程内容编码非 UTF-8，已停止写入")?;
     if !valid_write_ics(&get_body) {
         return Err("QQ 日程单条 GET 没有返回完整的 VCALENDAR，已停止写入".into());
     }
@@ -2031,26 +2160,31 @@ mod write_tests {
     #[test]
     fn native_vtodo_status_is_reversible() {
         let original="BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:vt-1\r\nSUMMARY:购买材料\r\nSTATUS:NEEDS-ACTION\r\nDUE;VALUE=DATE:20261021\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
-        let done=change_task_completion_ics(original,"todo:vt-1",true).unwrap();
+        let done = change_task_completion_ics(original, "todo:vt-1", true).unwrap();
         assert!(done.body.contains("STATUS:COMPLETED"));
         assert!(done.body.contains("PERCENT-COMPLETE:100"));
         assert!(done.body.contains("COMPLETED:"));
         let (parsed, _) = parse_ics(&done.body, QQ_CALDAV).unwrap();
-        assert_eq!(parsed[0].completed,Some(true));
-        let restored=change_task_completion_ics(&done.body,"todo:vt-1",false).unwrap();
+        assert_eq!(parsed[0].completed, Some(true));
+        let restored = change_task_completion_ics(&done.body, "todo:vt-1", false).unwrap();
         assert!(restored.body.contains("STATUS:NEEDS-ACTION"));
         assert!(!restored.body.contains("COMPLETED:"));
         let (parsed, _) = parse_ics(&restored.body, QQ_CALDAV).unwrap();
-        assert_eq!(parsed[0].completed,Some(false));
+        assert_eq!(parsed[0].completed, Some(false));
     }
 
     #[test]
     fn task_completion_refuses_recurrence_uid_changes_and_plain_events() {
         let original="BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:u1\nSUMMARY:⭕ Work\nRRULE:FREQ=DAILY\nDTSTART;VALUE=DATE:20261020\nEND:VEVENT\nEND:VCALENDAR\n";
-        assert!(change_task_completion_ics(original,"u1",true).is_err());
-        let original=original.replace("RRULE:FREQ=DAILY\n","");
-        assert!(change_task_completion_ics(&original,"u2",true).is_err());
-        assert!(change_task_completion_ics(&original.replace("⭕ Work","Ordinary event"),"u1",true).is_err());
+        assert!(change_task_completion_ics(original, "u1", true).is_err());
+        let original = original.replace("RRULE:FREQ=DAILY\n", "");
+        assert!(change_task_completion_ics(&original, "u2", true).is_err());
+        assert!(change_task_completion_ics(
+            &original.replace("⭕ Work", "Ordinary event"),
+            "u1",
+            true
+        )
+        .is_err());
     }
 
     #[test]

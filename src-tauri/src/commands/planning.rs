@@ -212,13 +212,16 @@ pub fn todo_set_pinned(
 pub fn todo_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let pool = state.pool();
     let mut connection = pool.get().map_err(|error| error.to_string())?;
-    let tx = connection.transaction().map_err(|error| error.to_string())?;
+    let tx = connection
+        .transaction()
+        .map_err(|error| error.to_string())?;
     tx.execute(
         "INSERT OR IGNORE INTO caldav_todo_ignored(account_id,calendar_url,remote_uid,recurrence_id)
          SELECT account_id,calendar_url,remote_uid,recurrence_id FROM caldav_todo_links WHERE todo_id=?1",
         params![id],
     ).map_err(|error| error.to_string())?;
-    let changed = tx.execute("DELETE FROM todos WHERE id=?1", params![id])
+    let changed = tx
+        .execute("DELETE FROM todos WHERE id=?1", params![id])
         .map_err(|error| error.to_string())?;
     if changed != 1 {
         return Err("待办事项不存在或已被删除".into());
