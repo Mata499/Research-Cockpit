@@ -301,7 +301,7 @@ python ".\scripts\validate_project.py"
 powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\run_e1_validation.ps1" -ProjectRoot "D:\Research-Cockpit"
 ```
 
-当前版本的实际门禁执行结果见 [最终维护与发布报告](../artifacts/release-1.1.1-20261019/最终维护与发布报告.md)。
+当前版本的实际门禁执行结果保存在仓库外的本地维护记录里（`artifacts/` 未纳入版本控制）。
 
 ---
 

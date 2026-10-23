@@ -20,7 +20,12 @@
 
 - 重写 README，改为产品视角，移除指向构建产物目录的失效链接。
 - 修正 `docs/KNOWN_ISSUES.md` 中过期的迁移版本号（038 → 001–040）与远程图片说明。
+- 移除 `docs/` 内 5 处指向 `artifacts/`（未纳入版本控制）的失效链接，修正 `docs/README.md` 的迁移版本号。
 - 新增 [Git 同步流程](docs/GITHUB_SYNC.md) 与同步脚本 `scripts/sync-to-github.ps1`。
+
+### 工程
+
+- 对 `calendar_sync.rs`、`planning.rs`、`caldav.rs` 执行 `cargo fmt`：`npm run check:rust` 的格式门禁恢复为通过，fmt / test / clippy 三条现在都是绿的。
 
 ## [1.1.3] - 2026-10-19
 

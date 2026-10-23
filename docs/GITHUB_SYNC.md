@@ -75,10 +75,11 @@ git push
 
 ```powershell
 npm run typecheck
+npm test
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 cargo test --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 ```
 
-> 注意：`npm run check:rust` 里的 `cargo fmt --check` 目前会失败在
-> `calendar_sync.rs`、`planning.rs`、`caldav.rs` 三个历史文件上（与功能无关，是格式问题）。
+这五条目前全部通过；`npm run check:rust` 就是后三条的组合。
 > 想恢复这条门禁，先对这三个文件执行一次 `cargo fmt`。

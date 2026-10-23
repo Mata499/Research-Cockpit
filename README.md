@@ -65,12 +65,13 @@ npm run tauri:build
 ```powershell
 npm run typecheck                                     # 前端类型
 npm test                                              # 前端单元测试
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 cargo test --manifest-path src-tauri/Cargo.toml       # 后端测试
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 npm run build                                         # 前端生产构建
 ```
 
-`npm run check:rust` 里的 `cargo fmt --check` 目前会在 `calendar_sync.rs`、`planning.rs`、`caldav.rs` 三个历史文件上失败（纯格式问题，与功能无关）；对这三个文件执行一次 `cargo fmt` 即可恢复该门禁。
+以上门禁当前全部通过（`npm run check:rust` 等价于其中的 fmt / test / clippy 三条）。
 
 ## 文档
 
