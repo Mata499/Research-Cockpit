@@ -1,0 +1,62 @@
+.zotero-page { min-width: 0; }
+.zotero-status { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px 14px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); font-size: .93em; }
+.zotero-connected { color: var(--green); }
+.zotero-disconnected { color: var(--red); }
+.zotero-muted { color: var(--muted); font-size: .86em; }
+.zotero-warning { flex: 0 0 auto; max-height: 5em; overflow: auto; padding: 10px 14px; margin-bottom: 12px; border-radius: 10px; background: color-mix(in srgb, var(--red) 12%, var(--surface)); color: var(--text); overflow-wrap: anywhere; }
+.zotero-view-switch { display: none; }
+.zotero-body {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(175px, 230px) minmax(270px, 1fr) minmax(260px, 33%);
+  gap: 12px;
+  min-height: 0;
+}
+.zotero-sidebar, .zotero-list, .zotero-details { min-width: 0; min-height: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.zotero-sidebar { overflow: auto; padding: 12px 7px; }
+.zotero-pane-heading { font-weight: 700; padding: 8px 12px 12px; }
+.zotero-folder { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 36px; padding: 8px 11px; border: 0; border-radius: 8px; background: transparent; color: var(--text); text-align: left; }
+.zotero-folder > svg { flex: 0 0 auto; }
+.zotero-folder span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .93em; }
+.zotero-folder small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.zotero-folder:hover, .zotero-paper:hover { background: var(--surface-2); }
+.zotero-folder.is-active, .zotero-paper.is-selected { background: var(--surface-blue); }
+.zotero-list { display: flex; flex-direction: column; overflow: hidden; }
+.zotero-search { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; min-height: 36px; padding: 0 10px; margin: 12px; border: 1px solid var(--border); border-radius: 10px; }
+.zotero-search:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.zotero-search input { flex: 1; width: 100%; min-width: 0; min-height: 34px; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text); box-shadow: none; }
+.zotero-list-head { display: flex; flex: 0 0 auto; justify-content: space-between; padding: 4px 16px 12px; font-weight: 700; font-size: .93em; }
+.zotero-list-head span { color: var(--muted); font-weight: 400; }
+.zotero-list-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.zotero-paper { display: block; width: 100%; padding: 12px 15px; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text); text-align: left; }
+.zotero-paper-title { display: flex; align-items: flex-start; gap: 8px; font-size: 1em; line-height: 1.5; }
+.zotero-paper-title svg { flex: 0 0 auto; margin-top: 3px; color: var(--blue); }
+.zotero-paper-title strong { overflow-wrap: anywhere; }
+.zotero-paper-meta { margin: 5px 0 0 23px; color: var(--muted); font-size: .86em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zotero-pagination { display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--border); }
+.zotero-pagination > span { margin-right: auto; font-size: .86em; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.zotero-details { overflow: auto; padding: 12px 16px; }
+.zotero-details h2 { font-size: 1.2em; line-height: 1.5; margin: 8px 0 18px; overflow-wrap: anywhere; }
+.zotero-details h3 { font-size: 1em; margin-top: 20px; }
+.zotero-detail-line { margin: 10px 0; font-size: 1em; }
+.zotero-detail-line span { color: var(--muted); font-size: .86em; }
+.zotero-detail-line p { margin: 3px 0; overflow-wrap: anywhere; }
+.zotero-tags { display: flex; gap: 6px; flex-wrap: wrap; margin: 16px 0; }
+.zotero-tags span { padding: 3px 8px; border-radius: 99px; background: var(--surface-blue); font-size: .8em; }
+.zotero-detail-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
+.zotero-detail-actions .button { text-align: left; }
+.zotero-abstract { font-size: 1em; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+.zotero-empty { padding: 28px 15px; color: var(--muted); font-size: .93em; text-align: center; }
+.zotero-footnote { flex: 0 0 auto; font-size: .86em; color: var(--muted); margin: 10px 0 0; }
+.zotero-spin { animation: zotero-spin .8s linear infinite; }
+@keyframes zotero-spin { to { transform: rotate(360deg); } }
+
+/* List and detail share one work area instead of stacking below the fold. */
+@media (max-width: 1100px) {
+  .zotero-view-switch { display: inline-flex; flex: 0 0 auto; align-self: flex-start; margin-bottom: 10px; }
+  .zotero-body { grid-template-columns: minmax(150px, 26%) minmax(0, 1fr); }
+  .zotero-sidebar { grid-column: 1; grid-row: 1; }
+  .zotero-list, .zotero-details { grid-column: 2; grid-row: 1; }
+  .zotero-body[data-view="list"] .zotero-details,
+  .zotero-body[data-view="details"] .zotero-list { display: none; }
+}
