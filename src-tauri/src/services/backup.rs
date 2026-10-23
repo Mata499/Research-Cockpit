@@ -1368,6 +1368,52 @@ mod tests {
     }
 
     #[test]
+    fn restore_swap_directories_follows_the_manifest() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let pending = directory.path().join("pending");
+        fs::create_dir_all(&pending).expect("create pending directory");
+
+        let write_manifest = |format_version: i64, directories: &[&str]| {
+            let manifest = serde_json::json!({
+                "product": "G Research Cockpit",
+                "formatVersion": format_version,
+                "dataDirectories": directories,
+            });
+            fs::write(
+                pending.join("manifest.json"),
+                serde_json::to_vec(&manifest).expect("serialize manifest"),
+            )
+            .expect("write manifest");
+        };
+
+        write_manifest(BACKUP_FORMAT_VERSION, &["projects", "mail"]);
+        let current = restore_swap_directories(&pending).expect("current manifest");
+        assert!(current.contains(&"database"));
+        assert!(
+            current.contains(&"mail"),
+            "声明了 mail 的备份必须参与恢复交换"
+        );
+
+        // 旧归档的清单里没有 mail：绝不能把它纳入交换，否则恢复旧备份会清空现有邮件。
+        write_manifest(
+            3,
+            &[
+                "projects",
+                "knowledge",
+                "personal-files",
+                "competition-files",
+                "trash",
+            ],
+        );
+        let legacy = restore_swap_directories(&pending).expect("legacy manifest");
+        assert!(legacy.contains(&"database"));
+        assert!(
+            !legacy.contains(&"mail"),
+            "未声明 mail 的旧备份不应触碰 mail 目录"
+        );
+    }
+
+    #[test]
     fn verification_rejects_file_content_that_no_longer_matches_manifest() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let root = directory.path().join("data");
