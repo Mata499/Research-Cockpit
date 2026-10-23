@@ -58,6 +58,9 @@ export function MailComposeModal({ open: modalOpen, draft, accounts, onDraftChan
   const [subject, setSubject] = useState("");
   const [bodyText, setBodyText] = useState("");
   const [bodyHtml, setBodyHtml] = useState("");
+  // 富文本编辑器只在挂载时读取 initialHtml，所以必须等草稿正文真正灌进 state
+  // 之后再挂载它，否则回复/转发会显示空正文（并让第一次输入覆盖掉引用与签名）。
+  const [hydratedDraftId, setHydratedDraftId] = useState<string | null>(null);
   const [showCcBcc, setShowCcBcc] = useState(false);
   const [saving, setSaving] = useState(false);
   const [sending, setSending] = useState(false);
@@ -80,7 +83,10 @@ export function MailComposeModal({ open: modalOpen, draft, accounts, onDraftChan
   const snapshot = useMemo(() => JSON.stringify({ accountId, toText, ccText, bccText, subject, bodyText, bodyHtml }), [accountId, bccText, bodyHtml, bodyText, ccText, subject, toText]);
 
   useEffect(() => {
-    if (!draft) return;
+    if (!draft) {
+      setHydratedDraftId(null);
+      return;
+    }
     const nextAccountId = draft.accountId;
     const nextTo = draft.to.join(", ");
     const nextCc = draft.cc.join(", ");
@@ -97,6 +103,7 @@ export function MailComposeModal({ open: modalOpen, draft, accounts, onDraftChan
     const nextSnapshot = JSON.stringify({ accountId: nextAccountId, toText: nextTo, ccText: nextCc, bccText: nextBcc, subject: draft.subject, bodyText: draft.bodyText, bodyHtml: draft.bodyHtml });
     savedSnapshotRef.current = nextSnapshot;
     setSavedSnapshot(nextSnapshot);
+    setHydratedDraftId(draft.id);
   }, [draft?.id]);
 
   useEffect(() => {
@@ -311,7 +318,7 @@ export function MailComposeModal({ open: modalOpen, draft, accounts, onDraftChan
         {showCcBcc ? <><div className="mail-compose-row"><label>抄送</label><input value={ccText} disabled={sending} onFocus={() => setRecipientTarget("cc")} onChange={(event) => { setCcText(event.target.value); setRecipientTarget("cc"); }} /></div><div className="mail-compose-row"><label>密送</label><input value={bccText} disabled={sending} onFocus={() => setRecipientTarget("bcc")} onChange={(event) => { setBccText(event.target.value); setRecipientTarget("bcc"); }} /></div></> : null}
         {recipientSuggestions.length ? <div className="mail-compose-contact-suggestions">{recipientSuggestions.map((item) => <button type="button" key={item.email} onMouseDown={(event) => event.preventDefault()} onClick={() => chooseRecipient(item.email)}><span><strong>{item.name || item.email}</strong>{item.name ? <small>{item.email}</small> : null}</span><small>历史往来 {item.frequency} 次</small></button>)}</div> : null}
         <div className="mail-compose-row"><label>主题</label><input value={subject} disabled={sending} onChange={(event) => setSubject(event.target.value)} placeholder="邮件主题" /></div>
-        <MailRichTextEditor
+        {hydratedDraftId === draft.id ? <MailRichTextEditor
           key={draft.id}
           initialHtml={bodyHtml}
           initialText={bodyText}
@@ -320,7 +327,7 @@ export function MailComposeModal({ open: modalOpen, draft, accounts, onDraftChan
             setBodyText(value.text);
             setBodyHtml(value.html);
           }}
-        />
+        /> : <div className="mail-compose-editor-placeholder" aria-hidden="true" />}
         <div className={`mail-compose-attachments${dragActive ? " drag-active" : ""}`}>
           <div className="mail-compose-attachments-head"><strong>{dragActive ? "松开即可添加附件" : "附件"}</strong><button className="button button--secondary button--small" disabled={sending || attachmentBusy} onClick={() => void addAttachments()}><Paperclip size={14} />添加附件</button></div>
           {draft.attachments.length ? <div className="mail-compose-attachment-list">{draft.attachments.map((attachment) => <div key={attachment.id}><span><strong>{attachment.displayName}</strong><small>{(attachment.sizeBytes / 1024).toFixed(1)} KB · {attachment.mimeType}</small></span><button className="icon-button" disabled={sending || attachmentBusy} data-tooltip="移除附件" onClick={() => void removeAttachment(attachment.id)}><X size={14} /></button></div>)}</div> : <p>暂无附件。单个附件最多 25 MB，附件总大小最多 35 MB。</p>}

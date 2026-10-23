@@ -693,19 +693,53 @@ pub fn project_file_category_delete(
     }
     transaction.commit().map_err(|error| error.to_string())?;
     if category_root.exists() {
-        if let Err(error) = fs::remove_dir_all(&category_root) {
-            diagnostics::record_log(
-                &pool,
-                "warn",
-                "managed_files",
-                "文件分类已删除，但空目录清理失败",
-                serde_json::json!({
-                    "projectId": project_id,
-                    "category": category_key,
-                    "storageName": storage_name,
-                    "error": error.to_string(),
-                }),
-            );
+        // 逐个文件入回收站需要几秒，期间可能有外部进程（资源管理器、同步盘、Office
+        // 自动保存）把新文件写进这个目录。删除目录前重新校验一次，避免把刚出现的
+        // 未登记文件一起删掉；复查失败时保留目录，并让用户在通知里看到原因。
+        match ensure_category_has_no_unmanaged_files(
+            &pool,
+            &root,
+            &project_id,
+            &category_key,
+            &category_root,
+        ) {
+            Ok(()) => {
+                if let Err(error) = fs::remove_dir_all(&category_root) {
+                    diagnostics::record_log(
+                        &pool,
+                        "warn",
+                        "managed_files",
+                        "文件分类已删除，但空目录清理失败",
+                        serde_json::json!({
+                            "projectId": project_id,
+                            "category": category_key,
+                            "storageName": storage_name,
+                            "error": error.to_string(),
+                        }),
+                    );
+                }
+            }
+            Err(error) => {
+                diagnostics::record_log(
+                    &pool,
+                    "warn",
+                    "managed_files",
+                    "文件分类已删除，但目录复查未通过，已保留目录",
+                    serde_json::json!({
+                        "projectId": project_id,
+                        "category": category_key,
+                        "storageName": storage_name,
+                        "reason": error,
+                    }),
+                );
+                if let Ok(connection) = pool.get() {
+                    let _ = connection.execute(
+                        "INSERT INTO notifications(id,title,body,category)\
+                         VALUES(?1,'分类目录已保留',?2,'managed_files_cleanup')",
+                        params![Uuid::new_v4().to_string(), error],
+                    );
+                }
+            }
         }
     }
     Ok(deleted)

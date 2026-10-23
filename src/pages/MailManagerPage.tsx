@@ -44,7 +44,8 @@ import { MailSignatureModal } from "../components/MailSignatureModal";
 import { PageHeader } from "../components/PageHeader";
 import { TransientNotice } from "../components/TransientNotice";
 import { command } from "../lib/backend";
-import { confirmDelete } from "../lib/confirm";
+import { confirmDelete, requestConfirm } from "../lib/confirm";
+import { riskyAttachmentExtension } from "../lib/riskyAttachments";
 import { formatBeijingDateTime } from "../lib/timezone";
 import { mailHtmlDocument, mailHtmlHasRemoteImages } from "../lib/mailHtml";
 import { useUiStore } from "../store/ui";
@@ -984,8 +985,14 @@ export function MailManagerPage() {
   };
 
   const toggleAccount = async (account: MailAccount) => {
-    await command("mail_account_set_enabled", { input: { id: account.id, enabled: !account.enabled } });
-    await loadFoundation();
+    setError("");
+    try {
+      await command("mail_account_set_enabled", { input: { id: account.id, enabled: !account.enabled } });
+      await loadFoundation();
+      setNotice(`${account.displayName} 已${account.enabled ? "停用" : "启用"}。`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
   };
 
   const toggleRead = async () => {
@@ -1284,10 +1291,22 @@ export function MailManagerPage() {
     void syncAccount(result.accountId).catch(() => undefined);
   };
 
-  const attachmentAction = async (id: string, action: "download" | "open" | "reveal") => {
+  const attachmentAction = async (id: string, action: "download" | "open" | "reveal", displayName = "") => {
     try {
       if (action === "download") await command<string>("mail_attachment_download", { id });
-      if (action === "open") await command("mail_attachment_open", { id });
+      if (action === "open") {
+        const risky = riskyAttachmentExtension(displayName);
+        if (risky) {
+          const confirmed = await requestConfirm({
+            title: "打开可执行附件？",
+            message: `“${displayName}”是 .${risky} 可执行文件。邮件附件可能携带恶意程序，且下载下来的文件不受系统保护，只在确认发件人可信时才打开。`,
+            confirmLabel: "仍然打开",
+            danger: true,
+          });
+          if (!confirmed) return;
+        }
+        await command("mail_attachment_open", { id, allowRisky: Boolean(risky) });
+      }
       if (action === "reveal") await command("mail_attachment_reveal", { id });
       if (selectedThreadId) await loadThread(selectedThreadId);
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
@@ -1509,7 +1528,7 @@ export function MailManagerPage() {
                   <div>
                     <button className="icon-button" data-tooltip="下载到本地" onClick={() => void attachmentAction(attachment.id, "download")}><Download size={15} /></button>
                     {attachment.personalFileId ? <button className="icon-button" data-tooltip="在个人文件中查看" onClick={() => navigate(`/personal-files?file=${encodeURIComponent(attachment.personalFileId ?? "")}`)}><CheckCircle2 size={15} /></button> : <button className="icon-button" data-tooltip="保存到个人文件" onClick={() => void openPersonalAttachmentSave(attachment.id, attachment.displayName)}><Folder size={15} /></button>}
-                    <button className="icon-button" data-tooltip="打开附件" onClick={() => void attachmentAction(attachment.id, "open")}><MailOpen size={15} /></button>
+                    <button className="icon-button" data-tooltip="打开附件" onClick={() => void attachmentAction(attachment.id, "open", attachment.displayName)}><MailOpen size={15} /></button>
                   </div>
                 </div>)}
               </div>
@@ -1536,7 +1555,7 @@ export function MailManagerPage() {
                         <button className="button button--secondary button--small" onClick={() => void startCompose("forward", undefined, item)}><Forward size={14} />转发</button>
                       </div>
                     </div>
-                    {item.attachments.length ? <div className="mail-attachment-list mail-thread-message-attachments">{item.attachments.map((attachment) => <div key={attachment.id}><span><strong>{attachment.displayName}</strong><small>{attachment.mimeType} · {(attachment.sizeBytes / 1024).toFixed(1)} KB{attachment.personalFileId ? " · 已保存到个人文件" : ""}</small></span><button className="icon-button" data-tooltip="下载到本地" onClick={() => void attachmentAction(attachment.id, "download")}><Download size={15} /></button>{attachment.personalFileId ? <button className="icon-button" data-tooltip="在个人文件中查看" onClick={() => navigate(`/personal-files?file=${encodeURIComponent(attachment.personalFileId ?? "")}`)}><CheckCircle2 size={15} /></button> : <button className="icon-button" data-tooltip="保存到个人文件" onClick={() => void openPersonalAttachmentSave(attachment.id, attachment.displayName)}><Folder size={15} /></button>}<button className="icon-button" data-tooltip="打开附件" onClick={() => void attachmentAction(attachment.id, "open")}><MailOpen size={15} /></button><button className="icon-button" data-tooltip="打开所在文件夹" onClick={() => void attachmentAction(attachment.id, "reveal")}><FolderOpen size={15} /></button></div>)}</div> : null}
+                    {item.attachments.length ? <div className="mail-attachment-list mail-thread-message-attachments">{item.attachments.map((attachment) => <div key={attachment.id}><span><strong>{attachment.displayName}</strong><small>{attachment.mimeType} · {(attachment.sizeBytes / 1024).toFixed(1)} KB{attachment.personalFileId ? " · 已保存到个人文件" : ""}</small></span><button className="icon-button" data-tooltip="下载到本地" onClick={() => void attachmentAction(attachment.id, "download")}><Download size={15} /></button>{attachment.personalFileId ? <button className="icon-button" data-tooltip="在个人文件中查看" onClick={() => navigate(`/personal-files?file=${encodeURIComponent(attachment.personalFileId ?? "")}`)}><CheckCircle2 size={15} /></button> : <button className="icon-button" data-tooltip="保存到个人文件" onClick={() => void openPersonalAttachmentSave(attachment.id, attachment.displayName)}><Folder size={15} /></button>}<button className="icon-button" data-tooltip="打开附件" onClick={() => void attachmentAction(attachment.id, "open", attachment.displayName)}><MailOpen size={15} /></button><button className="icon-button" data-tooltip="打开所在文件夹" onClick={() => void attachmentAction(attachment.id, "reveal")}><FolderOpen size={15} /></button></div>)}</div> : null}
                     {item.htmlBody ? <>
                       {mailHtmlHasRemoteImages(item.htmlBody) && !settings?.allowRemoteImages && !remoteImageMessageIds.has(item.message.id) ? <div className="mail-remote-image-notice"><span><ShieldCheck size={14} />为保护隐私，远程图片已阻止。</span><button className="button button--secondary button--small" onClick={() => setRemoteImageMessageIds((current) => new Set(current).add(item.message.id))}>显示此邮件图片</button></div> : null}
                       <MailHtmlFrame html={item.htmlBody} theme={theme} allowRemoteImages={settings?.allowRemoteImages === true || remoteImageMessageIds.has(item.message.id)} title={`邮件正文 ${index + 1}`} />

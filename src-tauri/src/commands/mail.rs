@@ -2411,9 +2411,33 @@ pub async fn mail_attachment_save_to_personal_files(
     .map_err(|error| error.to_string())?
 }
 
+// 与前端 src/lib/riskyAttachments.ts 的列表保持一致：这类附件被 ShellExecute
+// 打开时会直接执行，且下载下来的文件没有 Mark-of-the-Web，属最高风险类别。
+const RISKY_ATTACHMENT_EXTENSIONS: [&str; 12] = [
+    "bat", "cmd", "com", "exe", "hta", "js", "jse", "lnk", "msi", "ps1", "scr", "vbs",
+];
+
+fn risky_attachment_extension(path: &Path) -> Option<String> {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .filter(|value| RISKY_ATTACHMENT_EXTENSIONS.contains(&value.as_str()))
+}
+
 #[tauri::command]
-pub async fn mail_attachment_open(state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub async fn mail_attachment_open(
+    state: State<'_, AppState>,
+    id: String,
+    allow_risky: Option<bool>,
+) -> Result<(), String> {
     let path = mail_attachment_download(state, id).await?;
+    if !allow_risky.unwrap_or(false) {
+        if let Some(extension) = risky_attachment_extension(Path::new(&path)) {
+            return Err(format!(
+                "该附件是 .{extension} 可执行文件，可能危害你的电脑，已阻止直接打开。如确需使用，请先另存到本地并用杀毒软件检查。"
+            ));
+        }
+    }
     open::that(path).map_err(|error| error.to_string())
 }
 

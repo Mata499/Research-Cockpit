@@ -68,10 +68,21 @@ function safeEmValue(value: string) {
   return `${parsed}em`;
 }
 
+const ALLOWED_COMPOSE_TAGS = new Set([
+  "P", "DIV", "BR", "B", "STRONG", "I", "EM", "U", "S", "STRIKE", "SPAN",
+  "UL", "OL", "LI", "HR", "A", "IMG",
+  "H1", "H2", "H3", "H4",
+  "TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TD", "TH", "CAPTION",
+  "PRE", "CODE",
+]);
+
+const SAFE_LINK_SCHEME = /^(https?:\/\/|mailto:)/i;
+const SAFE_IMAGE_SOURCE = /^(data:image\/|cid:|https?:\/\/)/i;
+const TABLE_SPAN = /^[1-9][0-9]?$/;
+
 function sanitizeComposeHtml(value: string) {
   if (!value.trim()) return "";
   const documentValue = new DOMParser().parseFromString(value, "text/html");
-  const allowedTags = new Set(["P", "DIV", "BR", "B", "STRONG", "I", "EM", "U", "UL", "OL", "LI", "SPAN"]);
 
   const cleanNode = (node: Element) => {
     Array.from(node.children).forEach((child) => cleanNode(child));
@@ -85,12 +96,18 @@ function sanitizeComposeHtml(value: string) {
       return;
     }
 
-    if (!allowedTags.has(node.tagName)) {
+    if (!ALLOWED_COMPOSE_TAGS.has(node.tagName)) {
       node.replaceWith(...Array.from(node.childNodes));
       return;
     }
 
     const element = node as HTMLElement;
+    // 先取出需要保留的属性，随后统一清空，避免 on* 事件处理器或未知属性混进草稿。
+    const href = (element.getAttribute("href") ?? "").trim();
+    const src = (element.getAttribute("src") ?? "").trim();
+    const alt = element.getAttribute("alt") ?? "";
+    const colspan = (element.getAttribute("colspan") ?? "").trim();
+    const rowspan = (element.getAttribute("rowspan") ?? "").trim();
     const textAlign = element.style.textAlign;
     const textIndent = safeEmValue(element.style.textIndent);
     const marginLeft = safeEmValue(element.style.marginLeft);
@@ -110,6 +127,33 @@ function sanitizeComposeHtml(value: string) {
     if (textIndent) element.style.textIndent = textIndent;
     if (normalizedMarginLeft) element.style.marginLeft = normalizedMarginLeft;
     if (marginRight) element.style.marginRight = marginRight;
+
+    if (node.tagName === "A") {
+      // 链接只保留文字与安全协议，其余 scheme（javascript:/data: 等）一律降级为纯文本。
+      if (!SAFE_LINK_SCHEME.test(href)) {
+        node.replaceWith(...Array.from(node.childNodes));
+        return;
+      }
+      element.setAttribute("href", href);
+      element.setAttribute("rel", "noreferrer noopener");
+      return;
+    }
+
+    if (node.tagName === "IMG") {
+      // 内联图片来自粘贴（data:）或邮件内嵌（cid:），远程图片保留但不再重写协议。
+      if (!SAFE_IMAGE_SOURCE.test(src)) {
+        node.remove();
+        return;
+      }
+      element.setAttribute("src", src);
+      if (alt) element.setAttribute("alt", alt.slice(0, 200));
+      return;
+    }
+
+    if (node.tagName === "TD" || node.tagName === "TH") {
+      if (TABLE_SPAN.test(colspan)) element.setAttribute("colspan", colspan);
+      if (TABLE_SPAN.test(rowspan)) element.setAttribute("rowspan", rowspan);
+    }
   };
 
   Array.from(documentValue.body.children).forEach((child) => cleanNode(child));

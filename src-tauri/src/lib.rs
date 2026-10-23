@@ -38,7 +38,23 @@ pub fn run() {
             services::file_drop::handle_webview_event(webview, event);
         })
         .setup(|app| {
-            let state = AppState::initialize(app.handle()).map_err(std::io::Error::other)?;
+            // 启动失败必须让用户看见原因：release 构建没有控制台，若这里直接
+            // 返回 Err，窗口不会出现、进程静默退出，用户只会觉得"应用打不开"。
+            let state = match AppState::initialize(app.handle()) {
+                Ok(state) => state,
+                Err(error) => {
+                    use tauri_plugin_dialog::DialogExt;
+
+                    app.dialog()
+                        .message(format!(
+                            "无法打开数据目录，应用无法启动。\n\n错误信息：\n{error}\n\n可以尝试：\n1. 确认数据目录所在的磁盘已连接、可写；\n2. 如数据目录已损坏，先备份后重命名它，再重新启动以重新选择数据目录。"
+                        ))
+                        .title("G Research Cockpit 启动失败")
+                        .kind(tauri_plugin_dialog::MessageDialogKind::Error)
+                        .blocking_show();
+                    return Err(std::io::Error::other(error).into());
+                }
+            };
             let root = state.data_root();
             app.asset_protocol_scope()
                 .allow_directory(&root, true)
