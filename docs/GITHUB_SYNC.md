@@ -10,11 +10,16 @@
 **方式 A：一条命令（推荐）**
 
 ```powershell
-pwsh scripts/sync-to-github.ps1 "fix: 修复邮件撰写正文回填"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sync-to-github.ps1 "fix: 修复邮件撰写正文回填"
 ```
 
 脚本会先列出改动，再 `git add -A` / `commit` / `push`。不写说明时用时间戳当提交信息。
 它不会强制推送，也不会改写历史。
+
+> 本机只装了 Windows PowerShell 5.1（没有 PowerShell 7 的 `pwsh`），所以上面用 `powershell`；
+> 若你的环境有 `pwsh`，把开头换成 `pwsh` 即可，参数相同。
+> 在仓库根目录下也可以直接 `.\scripts\sync-to-github.ps1 "说明"`（当前执行策略为 RemoteSigned，本地脚本可直接运行）。
+> 脚本内容刻意只用 ASCII：PowerShell 5.1 会把无 BOM 的 `.ps1` 当 ANSI 读，中文提示会导致解析失败。
 
 **方式 B：手写三条命令**
 
