@@ -376,6 +376,18 @@ fn persist_message(
     if !spool_path.is_file() || !storage::is_same_or_nested(spool_root, spool_path) {
         return Err(format!("UID {} 的邮件同步临时文件无效", message.uid));
     }
+    // IMAP 侧已经限制单个字面量不超过 64 MB，这里再做一次兜底，避免异常路径把
+    // 超大文件整个读进内存。
+    const MAX_RAW_MESSAGE_BYTES: u64 = 64 * 1024 * 1024;
+    let raw_size = fs::metadata(spool_path)
+        .map_err(|error| format!("读取 UID {} 的邮件同步临时文件失败：{error}", message.uid))?
+        .len();
+    if raw_size > MAX_RAW_MESSAGE_BYTES {
+        return Err(format!(
+            "UID {} 的原始邮件过大（{raw_size} 字节，上限 {MAX_RAW_MESSAGE_BYTES} 字节），已跳过",
+            message.uid
+        ));
+    }
     let raw = fs::read(spool_path)
         .map_err(|error| format!("读取 UID {} 的邮件同步临时文件失败：{error}", message.uid))?;
     if raw.is_empty() {

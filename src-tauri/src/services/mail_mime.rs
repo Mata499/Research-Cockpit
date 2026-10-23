@@ -3,6 +3,14 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// 单封邮件允许的最大嵌套层级。
+///
+/// 超过后不再递归，而是把该子树整体存为附件：既不丢内容，也不会让恶意构造的
+/// 深层 multipart 触发栈溢出，或造成 O(深度 × 体积) 的内存放大。
+const MAX_MIME_DEPTH: usize = 10;
+/// 单封邮件最多解析的分片数量，避免"超多分片"把解析量放大。
+const MAX_MIME_PARTS: usize = 500;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParsedAttachment {
@@ -513,10 +521,16 @@ fn sanitize_html(input: &str) -> String {
 fn collect_part(
     part: MimePart,
     part_id: &str,
+    depth: usize,
+    parts: &mut usize,
     text_body: &mut String,
     html_body: &mut String,
     attachments: &mut Vec<ParsedAttachment>,
 ) {
+    *parts += 1;
+    if *parts > MAX_MIME_PARTS {
+        return;
+    }
     let content_type_value = part
         .headers
         .get("content-type")
@@ -524,6 +538,19 @@ fn collect_part(
         .unwrap_or("text/plain; charset=utf-8");
     let (content_type, content_type_params) = parse_parameters(content_type_value);
     if content_type.starts_with("multipart/") {
+        if depth >= MAX_MIME_DEPTH {
+            // 层级过深：把整段原始字节保留为附件，不再向下递归。
+            attachments.push(ParsedAttachment {
+                part_id: part_id.to_string(),
+                display_name: format!("嵌套邮件部分-{}.eml", part_id.replace('.', "-")),
+                mime_type: content_type,
+                content_id: String::new(),
+                transfer_encoding: String::new(),
+                content_disposition: "attachment".to_string(),
+                bytes: part.body,
+            });
+            return;
+        }
         if let Some(boundary) = content_type_params.get("boundary") {
             for (index, raw_child) in split_multipart(&part.body, boundary)
                 .into_iter()
@@ -537,6 +564,8 @@ fn collect_part(
                         body: body.to_vec(),
                     },
                     &format!("{part_id}.{}", index + 1),
+                    depth + 1,
+                    parts,
                     text_body,
                     html_body,
                     attachments,
@@ -622,12 +651,15 @@ pub fn parse(raw: &[u8]) -> ParsedMail {
     let mut text_body = String::new();
     let mut html_body = String::new();
     let mut attachments = Vec::new();
+    let mut parts = 0usize;
     collect_part(
         MimePart {
             headers: headers.clone(),
             body: body.to_vec(),
         },
         "1",
+        0,
+        &mut parts,
         &mut text_body,
         &mut html_body,
         &mut attachments,
@@ -770,5 +802,60 @@ mod tests {
         assert!(!parsed.html_body.contains("9999px"));
         assert!(!parsed.html_body.contains("margin-right"));
         assert!(!parsed.html_body.contains("text-align"));
+    }
+
+    /// 构造 `depth` 层嵌套的 multipart/mixed 邮件。
+    fn nested_multipart_message(depth: usize) -> Vec<u8> {
+        fn part(level: usize, depth: usize) -> String {
+            if level >= depth {
+                return "Content-Type: text/plain; charset=utf-8\r\n\r\nhello".to_string();
+            }
+            format!(
+                "Content-Type: multipart/mixed; boundary=b{level}\r\n\r\n--b{level}\r\n{}\r\n--b{level}--\r\n",
+                part(level + 1, depth)
+            )
+        }
+        let mut message =
+            String::from("Content-Type: multipart/mixed; boundary=b0\r\n\r\n--b0\r\n");
+        message.push_str(&part(1, depth));
+        message.push_str("\r\n--b0--\r\n");
+        message.into_bytes()
+    }
+
+    #[test]
+    fn deep_multipart_nesting_is_capped_and_preserved_as_attachment() {
+        // 远超 MAX_MIME_DEPTH 的嵌套必须被截断，且剩余内容不丢（转成附件）。
+        let raw = nested_multipart_message(MAX_MIME_DEPTH + 8);
+        let parsed = parse(&raw);
+        assert!(
+            parsed
+                .attachments
+                .iter()
+                .any(|attachment| attachment.display_name.starts_with("嵌套邮件部分-")),
+            "超过深度上限的子树应保留为附件"
+        );
+        assert!(parsed.attachments.len() <= MAX_MIME_PARTS);
+    }
+
+    #[test]
+    fn part_count_is_capped() {
+        let mut body = String::from("Content-Type: multipart/mixed; boundary=b\r\n\r\n");
+        for index in 0..(MAX_MIME_PARTS + 120) {
+            body.push_str(&format!(
+                "--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nline{index}\r\n"
+            ));
+        }
+        body.push_str("--b--\r\n");
+        let parsed = parse(body.as_bytes());
+        let parsed_parts = parsed
+            .text_body
+            .lines()
+            .filter(|line| line.starts_with("line"))
+            .count();
+        assert!(
+            parsed_parts <= MAX_MIME_PARTS,
+            "解析分片数应被 {MAX_MIME_PARTS} 限制，实际 {parsed_parts}"
+        );
+        assert!(parsed_parts > 0, "截断后仍应保留前若干个分片");
     }
 }

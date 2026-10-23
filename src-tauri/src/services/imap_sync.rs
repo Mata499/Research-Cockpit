@@ -114,12 +114,19 @@ function Write-LineAscii($Stream, [string] $Value) {
 function Read-ImapResponse($Stream, [string] $Tag) {
   $Lines = New-Object System.Collections.Generic.List[string]
   $Literals = [System.Collections.Generic.List[object]]::new()
+  $TotalLiteralBytes = [int64]0
   while ($true) {
     $Line = Read-LineAscii $Stream
     if ($null -eq $Line) { throw '服务器在响应完成前关闭连接' }
     $Lines.Add($Line) | Out-Null
     if ($Line -match '\{([0-9]+)\}$') {
-      $Literal = Read-ExactBytes $Stream ([int]$Matches[1])
+      # 字面量长度由服务器决定，必须先设上限再分配，否则一封超大字面量就能把内存打满。
+      $LiteralLength = [int64]$Matches[1]
+      $TotalLiteralBytes += $LiteralLength
+      if ($LiteralLength -gt 67108864 -or $TotalLiteralBytes -gt 268435456) {
+        throw ('邮件服务器返回了过大的邮件内容（单封 {0} 字节、本次响应累计 {1} 字节），已拒绝接收' -f $LiteralLength, $TotalLiteralBytes)
+      }
+      $Literal = Read-ExactBytes $Stream ([int]$LiteralLength)
       $Literals.Add($Literal) | Out-Null
     }
     if ($Line.StartsWith($Tag + ' ', [System.StringComparison]::OrdinalIgnoreCase)) {
