@@ -17,11 +17,23 @@ use uuid::Uuid;
 use walkdir::WalkDir;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-const BACKUP_FORMAT_VERSION: i64 = 3;
+const BACKUP_FORMAT_VERSION: i64 = 4;
 const MAX_ARCHIVE_ENTRIES: usize = 100_000;
 const MAX_UNCOMPRESSED_BYTES: u64 = 100 * 1024 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
-const DATA_DIRECTORIES: [&str; 5] = [
+const DATA_DIRECTORIES: [&str; 6] = [
+    "projects",
+    "knowledge",
+    "personal-files",
+    "competition-files",
+    "trash",
+    "mail",
+];
+/// 格式版本 3 及更早的备份不包含 `mail/`（邮件原文、已下载附件、草稿附件）。
+///
+/// 校验与恢复都必须按"清单里声明了才处理"来兼容旧归档：否则恢复旧备份时会把
+/// 当前 `mail/` 当成待替换目录，反而清空用户现有的邮件。
+const LEGACY_DATA_DIRECTORIES: [&str; 5] = [
     "projects",
     "knowledge",
     "personal-files",
@@ -297,7 +309,13 @@ pub fn verify_backup(root: &Path, archive_path: &Path) -> Result<BackupVerificat
                 .iter()
                 .map(String::as_str)
                 .collect::<HashSet<_>>();
-            let missing_directories = DATA_DIRECTORIES
+            let required_directories: &[&str] = if manifest.format_version >= BACKUP_FORMAT_VERSION
+            {
+                &DATA_DIRECTORIES
+            } else {
+                &LEGACY_DATA_DIRECTORIES
+            };
+            let missing_directories = required_directories
                 .iter()
                 .filter(|directory| !declared_directories.contains(**directory))
                 .copied()
@@ -312,7 +330,7 @@ pub fn verify_backup(root: &Path, archive_path: &Path) -> Result<BackupVerificat
                 key: "data_directories".into(),
                 label: "关键数据目录".into(),
                 status: "ok".into(),
-                detail: format!("已声明并覆盖 {} 个关键数据目录", DATA_DIRECTORIES.len()),
+                detail: format!("已声明并覆盖 {} 个关键数据目录", required_directories.len()),
             });
 
             if manifest.file_count != manifest.files.len() {
@@ -573,14 +591,9 @@ pub fn prepare_restore(root: &Path, archive_path: &Path) -> Result<(), String> {
     cleanup_previous_restore(root)?;
     let pending = cache.join(format!("restore-pending-{}", Uuid::new_v4()));
     fs::create_dir_all(&pending).map_err(|error| error.to_string())?;
-    for directory in [
-        "database",
-        "projects",
-        "knowledge",
-        "personal-files",
-        "competition-files",
-        "trash",
-    ] {
+    let mut restore_directories = vec!["database"];
+    restore_directories.extend(DATA_DIRECTORIES);
+    for directory in restore_directories {
         fs::create_dir_all(pending.join(directory)).map_err(|error| error.to_string())?;
     }
 
@@ -651,28 +664,23 @@ pub fn apply_pending_restore(root: &Path) -> Result<(), String> {
         .join("cache")
         .join(format!("restore-rollback-{}", Uuid::new_v4()));
     fs::create_dir_all(&rollback).map_err(|error| error.to_string())?;
-    let directories = [
-        "database",
-        "projects",
-        "knowledge",
-        "personal-files",
-        "competition-files",
-        "trash",
-    ];
+    // 只交换备份清单里真正声明过的目录：格式版本 3 及更早的备份没有 `mail/`，
+    // 若把它也纳入交换，恢复旧备份就会清空用户当前的邮件。
+    let directories = restore_swap_directories(&pending)?;
 
     let swap_result = (|| -> Result<(), String> {
-        for directory in directories {
-            let current = root.join(directory);
+        for directory in &directories {
+            let current = root.join(*directory);
             if current.exists() {
-                storage::move_path(&current, &rollback.join(directory))?;
+                storage::move_path(&current, &rollback.join(*directory))?;
             }
         }
-        for directory in directories {
-            let restored = pending.join(directory);
+        for directory in &directories {
+            let restored = pending.join(*directory);
             if restored.exists() {
-                storage::move_path(&restored, &root.join(directory))?;
+                storage::move_path(&restored, &root.join(*directory))?;
             } else {
-                fs::create_dir_all(root.join(directory)).map_err(|error| error.to_string())?;
+                fs::create_dir_all(root.join(*directory)).map_err(|error| error.to_string())?;
             }
         }
         validate_database(&root.join("database").join("g_research_cockpit.db"))?;
@@ -682,13 +690,13 @@ pub fn apply_pending_restore(root: &Path) -> Result<(), String> {
 
     if let Err(error) = swap_result {
         let mut rollback_errors = Vec::new();
-        for directory in directories {
-            if let Err(cleanup_error) = storage::remove_path(&root.join(directory)) {
+        for directory in &directories {
+            if let Err(cleanup_error) = storage::remove_path(&root.join(*directory)) {
                 rollback_errors.push(cleanup_error);
             }
-            let previous = rollback.join(directory);
+            let previous = rollback.join(*directory);
             if previous.exists() {
-                if let Err(restore_error) = storage::move_path(&previous, &root.join(directory)) {
+                if let Err(restore_error) = storage::move_path(&previous, &root.join(*directory)) {
                     rollback_errors.push(restore_error);
                 }
             }
@@ -875,6 +883,26 @@ fn manifest_data_root(path: &Path) -> Result<Option<PathBuf>, String> {
     }
 }
 
+/// 恢复时要交换的目录：数据库快照，加上备份清单里声明过的数据目录。
+///
+/// 旧归档（格式版本 < 4）没有 `mail/`，这里就不会返回它，从而保留用户当前的邮件。
+fn restore_swap_directories(pending: &Path) -> Result<Vec<&'static str>, String> {
+    let manifest: BackupManifest = storage::read_json(&pending.join("manifest.json"))?;
+    validate_manifest_value(&manifest)?;
+    let declared = manifest
+        .data_directories
+        .into_iter()
+        .collect::<HashSet<_>>();
+    let mut directories = vec!["database"];
+    directories.extend(
+        DATA_DIRECTORIES
+            .iter()
+            .copied()
+            .filter(|directory| declared.contains(*directory)),
+    );
+    Ok(directories)
+}
+
 fn rewrite_restored_paths(root: &Path, source_root: Option<&Path>) -> Result<(), String> {
     let Some(source_root) = source_root else {
         return Ok(());
@@ -984,6 +1012,12 @@ fn inspect_database(path: &Path) -> Result<DatabaseValidation, String> {
             |row| row.get(0),
         )
         .map_err(|error| error.to_string())?;
+    if schema_version > crate::db::LATEST_SCHEMA_VERSION {
+        return Err(format!(
+            "备份中的数据库 schema 版本为 {schema_version}，高于当前应用支持的 {}。请先升级应用再恢复这份备份。",
+            crate::db::LATEST_SCHEMA_VERSION
+        ));
+    }
     Ok(DatabaseValidation { schema_version })
 }
 
@@ -1005,6 +1039,7 @@ fn validate_archive_entry(path: &Path) -> Result<(), String> {
             | "personal-files"
             | "competition-files"
             | "trash"
+            | "mail"
             | "manifest.json"
     ) {
         return Err(format!("备份中包含未知顶级路径：{first}"));
@@ -1273,7 +1308,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn version_three_backup_verifies_file_manifest_and_database() {
+    fn current_backup_verifies_file_manifest_and_database() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let root = directory.path().join("data");
         let pool = crate::db::create_pool(&root).expect("database pool");
@@ -1288,7 +1323,7 @@ mod tests {
                 .expect("create verified backup");
 
         assert!(archive.is_file());
-        assert_eq!(report.format_version, 3);
+        assert_eq!(report.format_version, BACKUP_FORMAT_VERSION);
         assert_eq!(report.overall_status, "ok");
         assert!(report.data_file_count >= 2);
         assert_eq!(report.data_file_count, report.checksum_verified_count);
@@ -1300,6 +1335,36 @@ mod tests {
             .checks
             .iter()
             .any(|check| check.key == "sha256" && check.status == "ok"));
+    }
+
+    #[test]
+    fn backup_includes_mail_raw_and_attachments() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory.path().join("data");
+        let pool = crate::db::create_pool(&root).expect("database pool");
+        fs::create_dir_all(root.join("mail").join("raw")).expect("create mail dir");
+        fs::write(
+            root.join("mail").join("raw").join("probe.eml"),
+            b"Subject: probe\r\n\r\nbody",
+        )
+        .expect("write mail file");
+
+        let archive =
+            create_backup(&root, &pool, "mail", BackupKind::Manual).expect("create backup");
+        let file = fs::File::open(&archive).expect("open archive");
+        let mut zip = zip::ZipArchive::new(file).expect("read archive");
+        let names = (0..zip.len())
+            .map(|index| {
+                zip.by_index(index)
+                    .expect("archive entry")
+                    .name()
+                    .to_string()
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            names.iter().any(|name| name == "mail/raw/probe.eml"),
+            "完整备份必须包含邮件原文与附件目录：{names:?}"
+        );
     }
 
     #[test]

@@ -130,7 +130,11 @@ fn folder_path(
         if folder_competition_id != competition_id {
             return Err("不能使用其他竞赛项目的代码文件夹".into());
         }
-        chain.push(storage_name);
+        // 同个人文件：存储名未校验时可能把路径整体替换到数据目录之外。
+        chain.push(workspace::validate_component(
+            &storage_name,
+            "竞赛文件夹存储名称",
+        )?);
         cursor = parent_id;
     }
     chain.reverse();

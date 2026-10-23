@@ -2490,7 +2490,24 @@ pub async fn archive_extract_zip(
 
 #[tauri::command]
 pub fn open_external_path(path: String) -> Result<(), String> {
-    open::that(path).map_err(|error| error.to_string())
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("要打开的文件路径为空".into());
+    }
+    // 这个命令直接交给 ShellExecute，因此只接受本地绝对路径：
+    // 不放过 URL（http/https/file/smb 等 scheme 会把内容交给别的处理器），
+    // 也不允许相对路径（会按进程当前目录解析，行为不可预测）。
+    if trimmed.contains("://") {
+        return Err("只允许打开本地文件路径".into());
+    }
+    let candidate = Path::new(trimmed);
+    if !candidate.is_absolute() {
+        return Err("要打开的文件路径必须是绝对路径".into());
+    }
+    if !candidate.exists() {
+        return Err(format!("要打开的文件不存在：{}", candidate.display()));
+    }
+    open::that(candidate).map_err(|error| error.to_string())
 }
 
 #[tauri::command]

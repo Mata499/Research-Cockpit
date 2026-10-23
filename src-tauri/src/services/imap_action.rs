@@ -264,7 +264,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
 function Quote-Imap([string] $Value) {
-  return '"' + ($Value.Replace('\\', '\\\\').Replace('"', '\\"')) + '"'
+  return '"' + ($Value.Replace('\', '\\').Replace('"', '\"')) + '"'
 }
 
 function Test-NetEaseImapHost([string] $HostName) {
@@ -583,6 +583,24 @@ mod tests {
             .expect("NetEase ID command");
         let select_position = FLAG_BATCH_SCRIPT.find(" SELECT ").expect("SELECT command");
         assert!(id_position < select_position);
+    }
+
+    /// 两份脚本各自实现了一份 Quote-Imap，转义必须完全一致。
+    /// 历史上 FLAG_BATCH_SCRIPT 把反斜杠写成了双重转义，导致含引号或结尾反斜杠的
+    /// 文件夹名拼出非法 IMAP 字符串；这条测试防止两份实现再次漂移。
+    #[test]
+    fn both_scripts_escape_imap_strings_identically() {
+        fn quote_function(script: &str) -> String {
+            let start = script
+                .find("function Quote-Imap")
+                .expect("Quote-Imap must exist");
+            script[start..]
+                .lines()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        assert_eq!(quote_function(SCRIPT), quote_function(FLAG_BATCH_SCRIPT));
     }
 
     #[test]

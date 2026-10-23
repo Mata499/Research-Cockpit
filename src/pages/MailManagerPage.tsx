@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { listen } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   AlertTriangle,
   Archive,
@@ -254,6 +255,23 @@ function MailHtmlFrame({ html, theme, allowRemoteImages, title }: MailHtmlFrameP
     }
 
     document.addEventListener("load", measure, true);
+
+    // 邮件正文里的链接交给系统浏览器打开：iframe 不再需要 allow-popups
+    // （尤其不需要 allow-popups-to-escape-sandbox，那会让点开的窗口脱离沙箱）。
+    // 注意事件目标来自 iframe 自己的 realm，不能用父文档的 Element 构造函数判断。
+    const openExternalLink = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (!target || typeof target.closest !== "function") return;
+      const anchor = target.closest("a[href]");
+      if (!anchor) return;
+      const href = anchor.getAttribute("href") ?? "";
+      event.preventDefault();
+      event.stopPropagation();
+      if (!/^https?:\/\//i.test(href)) return;
+      void openUrl(href).catch(() => undefined);
+    };
+    document.addEventListener("click", openExternalLink, true);
+
     const firstFrame = window.requestAnimationFrame(measure);
     let nestedFrame: number | null = null;
     const secondFrame = window.requestAnimationFrame(() => {
@@ -265,6 +283,7 @@ function MailHtmlFrame({ html, theme, allowRemoteImages, title }: MailHtmlFrameP
 
     frameCleanupRef.current = () => {
       document?.removeEventListener("load", measure, true);
+      document?.removeEventListener("click", openExternalLink, true);
       window.cancelAnimationFrame(firstFrame);
       window.cancelAnimationFrame(secondFrame);
       if (nestedFrame !== null) window.cancelAnimationFrame(nestedFrame);
@@ -285,7 +304,7 @@ function MailHtmlFrame({ html, theme, allowRemoteImages, title }: MailHtmlFrameP
       ref={frameRef}
       className="mail-html-frame mail-thread-message-frame"
       title={title}
-      sandbox="allow-popups allow-popups-to-escape-sandbox allow-same-origin"
+      sandbox="allow-same-origin"
       scrolling="no"
       style={{ height: `${frameHeight}px`, maxHeight: "none" }}
       srcDoc={srcDoc}

@@ -82,7 +82,12 @@ fn folder_path(
             .optional()
             .map_err(|error| error.to_string())?;
         let (parent_id, storage_name) = row.ok_or_else(|| "个人文件夹不存在".to_string())?;
-        chain.push(storage_name);
+        // 存储名来自数据库；`PathBuf::push` 遇到绝对路径会整体替换，未校验的名字
+        // 能把后续写入引到数据目录之外。
+        chain.push(workspace::validate_component(
+            &storage_name,
+            "个人文件夹存储名称",
+        )?);
         cursor = parent_id;
     }
     chain.reverse();

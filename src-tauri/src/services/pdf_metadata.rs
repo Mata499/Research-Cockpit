@@ -1698,15 +1698,12 @@ fn find_command(name: &str) -> Option<PathBuf> {
     } else {
         name.to_string()
     };
-    if let Some(paths) = env::var_os("PATH") {
-        for directory in env::split_paths(&paths) {
-            let candidate = directory.join(&executable);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
 
+    // 先查固定安装位置，最后才退回 PATH。
+    //
+    // PATH 里常出现用户可写的目录（conda 的 Scripts、~/.cargo/bin、WindowsApps 等），
+    // 只要在其中放一个同名 exe，用户一做 OCR 就会以应用权限被执行；而且 PATH 里
+    // 常混着旧版本，容易让提取结果莫名其妙地不稳定。
     let mut candidates = Vec::new();
     if cfg!(windows) {
         for variable in ["ProgramFiles", "ProgramFiles(x86)"] {
@@ -1737,7 +1734,19 @@ fn find_command(name: &str) -> Option<PathBuf> {
             PathBuf::from("/usr/local/bin").join(&executable),
         ]);
     }
-    candidates.into_iter().find(|path| path.is_file())
+    if let Some(found) = candidates.into_iter().find(|path| path.is_file()) {
+        return Some(found);
+    }
+
+    if let Some(paths) = env::var_os("PATH") {
+        for directory in env::split_paths(&paths) {
+            let candidate = directory.join(&executable);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 fn parse_bbox_pages(html: &str) -> Vec<LayoutPage> {

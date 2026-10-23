@@ -150,6 +150,21 @@ fn run_migrations(connection: &mut Connection) -> AppResult<()> {
         );
     }
 
+    // 只允许向前迁移：如果这份数据库来自更新版本的应用，继续运行会让旧代码
+    // 在已变更的表结构上读写，出问题时往往已经写坏了数据。
+    let current_version: i64 = connection
+        .query_row(
+            "SELECT COALESCE(MAX(version),0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(err)?;
+    if current_version > LATEST_SCHEMA_VERSION {
+        return Err(format!(
+            "这份数据由更新版本的 G Research Cockpit 创建（schema {current_version}，当前应用仅支持到 {LATEST_SCHEMA_VERSION}）。请升级应用后再打开，以免损坏数据。"
+        ));
+    }
+
     let has_search_v2: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM schema_migrations WHERE version=2",
