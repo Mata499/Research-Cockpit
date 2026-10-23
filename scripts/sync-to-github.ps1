@@ -48,15 +48,18 @@ if (-not $Message.Trim()) {
     $Message = "chore: sync $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
 }
 
-git add -A
+git add -A 2>&1 | Out-Null
 git commit -m $Message
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Commit failed; push aborted." -ForegroundColor Red
     exit 1
 }
 
-git push origin main
+# Capture stderr so PowerShell 5.1 does not wrap git's progress output in
+# scary-looking NativeCommandError records on every successful push.
+$pushOutput = git push origin main 2>&1
 if ($LASTEXITCODE -ne 0) {
+    $pushOutput | ForEach-Object { Write-Host "  $_" }
     Write-Host ""
     Write-Host "Push rejected. If the remote has newer commits, run:" -ForegroundColor Yellow
     Write-Host "  git pull --rebase origin main" -ForegroundColor Yellow
