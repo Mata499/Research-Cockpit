@@ -1,6 +1,6 @@
-# G Research Cockpit v1.1.3 数据安全、备份、恢复与历史版本指南
+# G Research Cockpit v1.1.4 数据安全、备份、恢复与历史版本指南
 
-> 适用版本：v1.1.3 源码基线  
+> 适用版本：v1.1.4 源码基线  
 > 当前数据库：SQLite migration 038  
 > 核心原则：**SQLite 数据库 + 受管文件目录共同构成完整数据。**
 

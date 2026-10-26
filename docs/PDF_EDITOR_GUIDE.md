@@ -1,4 +1,4 @@
-# G Research Cockpit v1.1.3 PDF Editor Workspace 使用指南
+# G Research Cockpit v1.1.4 PDF Editor Workspace 使用指南
 
 > PDF 引擎：pdf.js 6.2.108  
 > 架构：Canvas + Text Layer + Annotation Layer + GRC Highlight/OCR Layer  
@@ -459,4 +459,4 @@ pdf.js 和 Worker 本身较大。当前 PDF Editor 已按需加载，因此该�
 
 ## 19.5 左侧主菜单展开后 PDF 被遮住
 
-当前版本已经针对 PDF 工作区同步侧栏宽度并使用不透明侧栏背景。若仍异常，先确认当前代码已更新到 v1.1.3 源码基线 文档对应基线。
+当前版本已经针对 PDF 工作区同步侧栏宽度并使用不透明侧栏背景。若仍异常，先确认当前代码已更新到 v1.1.4 源码基线 文档对应基线。

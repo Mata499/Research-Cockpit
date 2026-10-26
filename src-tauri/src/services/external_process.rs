@@ -135,6 +135,27 @@ where
     })
 }
 
+/// 运行一个已经配置好 `stdout` / `stderr` 管道的命令，并强制超时。
+///
+/// 邮件与 OAuth 这类外部调用原来用 `Command::output()` 无限期等待：服务器不响应时
+/// 后台 worker 会被永久占住，队列里后续操作全部停滞。这里统一加上时限，超时就杀掉
+/// 子进程并返回可读的错误。
+pub fn output_with_timeout(
+    mut command: Command,
+    timeout: Duration,
+    action: &str,
+) -> Result<Output, String> {
+    let child = command
+        .spawn()
+        .map_err(|error| format!("启动{action}失败：{error}"))?;
+    wait_for_output(child, timeout, Duration::from_millis(50), || false).map_err(|error| {
+        format!(
+            "{action}未能在 {} 秒内完成（{error}），已终止该进程",
+            timeout.as_secs()
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

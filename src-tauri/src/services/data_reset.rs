@@ -2,6 +2,7 @@ use crate::{
     db::DbPool,
     services::{credential_store, storage},
 };
+use rusqlite::params;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -106,6 +107,19 @@ fn restore_mail_credentials(credentials: &[MailCredentialBackup]) {
     }
 }
 
+/// 清空数据时写下的恢复标记。写在数据根目录下（不在 `cache/` 里，因为 `cache`
+/// 本身也会被搬进暂存区），崩溃后由启动恢复读取。
+const DATA_RESET_MARKER: &str = ".data-reset-pending.json";
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DataResetMarker {
+    staging: String,
+    /// "moving"：文件正在搬入暂存区，崩溃应回滚；"completed"：数据库已清空，
+    /// 崩溃应收尾删除暂存区。
+    phase: String,
+}
+
 pub fn delete_all_data(root: &Path, pool: &DbPool) -> Result<(), String> {
     let mail_credentials = load_mail_credentials(pool)?;
     let calendar_credentials = load_calendar_credentials(pool)?;
@@ -121,6 +135,22 @@ pub fn delete_all_data(root: &Path, pool: &DbPool) -> Result<(), String> {
         restore_mail_credentials(&calendar_credentials);
         return Err(error.to_string());
     }
+    let marker_path = root.join(DATA_RESET_MARKER);
+    let write_marker = |phase: &str| -> Result<(), String> {
+        storage::atomic_write_json(
+            &marker_path,
+            &DataResetMarker {
+                staging: storage::relative_string(root, &staging)?,
+                phase: phase.to_string(),
+            },
+        )
+    };
+    if let Err(error) = write_marker("moving") {
+        let _ = storage::remove_path(&staging);
+        restore_mail_credentials(&mail_credentials);
+        restore_mail_credentials(&calendar_credentials);
+        return Err(format!("写入清空数据标记失败，操作未开始：{error}"));
+    }
 
     let mut moved = Vec::new();
     for directory in MANAGED_DIRECTORIES {
@@ -132,6 +162,7 @@ pub fn delete_all_data(root: &Path, pool: &DbPool) -> Result<(), String> {
         if let Err(error) = storage::move_path(&source, &target) {
             let rollback_error = rollback_directories(&moved, root).err();
             let _ = storage::remove_path(&staging);
+            let _ = storage::remove_path(&marker_path);
             restore_mail_credentials(&mail_credentials);
             restore_mail_credentials(&calendar_credentials);
             return Err(match rollback_error {
@@ -148,6 +179,7 @@ pub fn delete_all_data(root: &Path, pool: &DbPool) -> Result<(), String> {
     if let Err(error) = reset_database(pool) {
         let rollback_error = rollback_directories(&moved, root).err();
         let _ = storage::remove_path(&staging);
+        let _ = storage::remove_path(&marker_path);
         restore_mail_credentials(&mail_credentials);
         restore_mail_credentials(&calendar_credentials);
         return Err(match rollback_error {
@@ -158,6 +190,10 @@ pub fn delete_all_data(root: &Path, pool: &DbPool) -> Result<(), String> {
         });
     }
 
+    // 数据库已经清空，先把阶段推进到 completed：万一接下来崩溃，启动时应当删除
+    // 暂存区而不是把文件回滚回来（那会留下"空数据库 + 一堆孤儿文件"）。
+    let _ = write_marker("completed");
+
     crate::db::ensure_data_directories(root)?;
     if let Err(error) = storage::remove_path(&staging) {
         return Err(format!(
@@ -165,6 +201,64 @@ pub fn delete_all_data(root: &Path, pool: &DbPool) -> Result<(), String> {
             staging.display()
         ));
     }
+    let _ = storage::remove_path(&marker_path);
+    Ok(())
+}
+
+/// 启动时处理上次未完成的"清空全部数据"。
+pub fn recover_pending(root: &Path, pool: &DbPool) -> Result<(), String> {
+    let marker_path = root.join(DATA_RESET_MARKER);
+    if !marker_path.exists() {
+        return Ok(());
+    }
+    let marker: DataResetMarker = storage::read_json(&marker_path)?;
+    let staging = storage::resolve_relative(root, &marker.staging)?;
+    if !staging.exists() {
+        let _ = storage::remove_path(&marker_path);
+        return Ok(());
+    }
+    if marker.phase == "completed" {
+        let _ = storage::remove_path(&staging);
+        let _ = storage::remove_path(&marker_path);
+        return Ok(());
+    }
+
+    // 阶段为 moving：数据库尚未清空，把已经搬走的目录放回原位。
+    let mut conflicts = Vec::new();
+    for directory in MANAGED_DIRECTORIES {
+        let staged = staging.join(directory);
+        if !staged.exists() {
+            continue;
+        }
+        let target = root.join(directory);
+        if target.exists() {
+            conflicts.push(directory);
+            continue;
+        }
+        storage::move_path(&staged, &target)?;
+    }
+    if conflicts.is_empty() {
+        let _ = storage::remove_path(&staging);
+    } else {
+        // 极少见：暂存区与原位置同时存在。保留整份暂存内容并改名，绝不删除。
+        let recovered = root.join(format!(".data-reset-recovered-{}", Uuid::new_v4()));
+        storage::move_path(&staging, &recovered)?;
+        if let Ok(connection) = pool.get() {
+            let _ = connection.execute(
+                "INSERT INTO notifications(id,title,body,category)\
+                 VALUES(?1,'清空数据的回滚需要人工确认',?2,'system_error')",
+                params![
+                    Uuid::new_v4().to_string(),
+                    format!(
+                        "以下目录在暂存区与原位置同时存在，已把暂存内容保留在 {}：{}",
+                        recovered.display(),
+                        conflicts.join("、")
+                    )
+                ],
+            );
+        }
+    }
+    storage::remove_path(&marker_path)?;
     Ok(())
 }
 
@@ -365,5 +459,55 @@ mod tests {
         assert_eq!(projects, 0);
         assert!(settings > 0);
         assert_eq!(backups, 1);
+    }
+
+    #[test]
+    fn recovery_rolls_back_a_half_moved_reset() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory.path();
+        let pool = create_pool(root).expect("database pool");
+        // 模拟"文件已搬入暂存区、数据库尚未清空"时崩溃。
+        storage::remove_path(&root.join("projects")).expect("remove projects dir");
+        let staging = root.join(".data-reset-test");
+        fs::create_dir_all(staging.join("projects")).expect("create staging projects");
+        fs::write(staging.join("projects").join("a.txt"), b"keep").expect("write staged file");
+        storage::atomic_write_json(
+            &root.join(DATA_RESET_MARKER),
+            &serde_json::json!({ "staging": ".data-reset-test", "phase": "moving" }),
+        )
+        .expect("write marker");
+
+        recover_pending(root, &pool).expect("recover pending reset");
+
+        assert!(
+            root.join("projects").join("a.txt").exists(),
+            "未清空数据库时应把文件放回原位"
+        );
+        assert!(!staging.exists(), "回滚后暂存区应被清理");
+        assert!(!root.join(DATA_RESET_MARKER).exists(), "标记应被清理");
+    }
+
+    #[test]
+    fn recovery_finishes_a_completed_reset() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let root = directory.path();
+        let pool = create_pool(root).expect("database pool");
+        let staging = root.join(".data-reset-test");
+        fs::create_dir_all(staging.join("projects")).expect("create staging projects");
+        fs::write(staging.join("projects").join("a.txt"), b"stale").expect("write staged file");
+        storage::atomic_write_json(
+            &root.join(DATA_RESET_MARKER),
+            &serde_json::json!({ "staging": ".data-reset-test", "phase": "completed" }),
+        )
+        .expect("write marker");
+
+        recover_pending(root, &pool).expect("recover pending reset");
+
+        assert!(
+            !staging.exists(),
+            "数据库已清空时应删除暂存区而不是把文件放回来"
+        );
+        assert!(!root.join("projects").join("a.txt").exists());
+        assert!(!root.join(DATA_RESET_MARKER).exists());
     }
 }

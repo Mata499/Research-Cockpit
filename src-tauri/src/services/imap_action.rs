@@ -435,18 +435,23 @@ fn run_action(config: &ImapActionConfig) -> Result<(), String> {
     let config_json = serde_json::to_vec(config).map_err(|error| error.to_string())?;
     write_utf8_bom(&config_path, &config_json)?;
 
-    let output = external_process::hidden_powershell()
+    let mut command = external_process::hidden_powershell();
+    command
         .arg("-File")
         .arg(&script_path)
         .env("GRC_IMAP_ACTION_CONFIG", &config_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output();
+        .stderr(Stdio::piped());
+    let result = external_process::output_with_timeout(
+        command,
+        std::time::Duration::from_secs(120),
+        "IMAP 邮件操作",
+    );
     scrub_and_remove(&script_path);
     scrub_and_remove(&config_path);
 
-    let output = output.map_err(|error| format!("启动 IMAP 邮件操作失败：{error}"))?;
+    let output = result?;
     if output.status.success() {
         return Ok(());
     }
@@ -468,18 +473,24 @@ pub fn set_flags_batch(config: &ImapFlagBatchConfig) -> Result<(), String> {
     let config_json = serde_json::to_vec(config).map_err(|error| error.to_string())?;
     write_utf8_bom(&config_path, &config_json)?;
 
-    let output = external_process::hidden_powershell()
+    let mut command = external_process::hidden_powershell();
+    command
         .arg("-File")
         .arg(&script_path)
         .env("GRC_IMAP_ACTION_CONFIG", &config_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output();
+        .stderr(Stdio::piped());
+    // 批量脚本可能连续处理数百个动作，给更宽的上限但仍需有界。
+    let result = external_process::output_with_timeout(
+        command,
+        std::time::Duration::from_secs(300),
+        "IMAP 批量状态同步",
+    );
     scrub_and_remove(&script_path);
     scrub_and_remove(&config_path);
 
-    let output = output.map_err(|error| format!("启动 IMAP 批量状态同步失败：{error}"))?;
+    let output = result?;
     if output.status.success() {
         return Ok(());
     }

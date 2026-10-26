@@ -222,21 +222,28 @@ fn execute(config: serde_json::Value) -> Result<OAuthToken, String> {
             .map_err(|error| error.to_string())?
             .as_bytes(),
     )?;
-    let result = external_process::hidden_powershell()
+    let mut command = external_process::hidden_powershell();
+    command
         .arg("-File")
         .arg(&script)
         .env("GRC_OAUTH_CONFIG", &input)
         .env("GRC_OAUTH_OUTPUT", &output)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output();
-    let _ = fs::remove_file(&script);
-    let _ = fs::remove_file(&input);
-    let result = result.map_err(|error| format!("启动 OAuth2 授权失败：{error}"))?;
+        .stderr(Stdio::piped());
+    // 脚本内部最多等 180 秒浏览器授权，这里留出余量；超时即终止，避免永久占住
+    // 后台任务。
+    let result = external_process::output_with_timeout(
+        command,
+        std::time::Duration::from_secs(300),
+        "OAuth2 授权",
+    );
+    scrub_and_remove(&script);
+    scrub_and_remove(&input);
+    let result = result?;
     let stderr = String::from_utf8_lossy(&result.stderr).trim().to_string();
     if !result.status.success() {
-        let _ = fs::remove_file(&output);
+        scrub_and_remove(&output);
         return Err(if stderr.is_empty() {
             "OAuth2 授权失败".into()
         } else {
@@ -244,8 +251,22 @@ fn execute(config: serde_json::Value) -> Result<OAuthToken, String> {
         });
     }
     let bytes = fs::read(&output).map_err(|error| error.to_string())?;
-    let _ = fs::remove_file(&output);
+    scrub_and_remove(&output);
     serde_json::from_slice(&bytes).map_err(|error| format!("解析 OAuth2 令牌失败：{error}"))
+}
+
+/// 先用零字节覆盖再删除：临时文件里有 client_secret 与 refresh_token。
+fn scrub_and_remove(path: &Path) {
+    if let Ok(metadata) = fs::metadata(path) {
+        let length = metadata.len() as usize;
+        if length > 0 {
+            if let Ok(mut file) = fs::OpenOptions::new().write(true).open(path) {
+                let _ = file.write_all(&vec![0u8; length]);
+                let _ = file.sync_all();
+            }
+        }
+    }
+    let _ = fs::remove_file(path);
 }
 
 pub fn authorize(

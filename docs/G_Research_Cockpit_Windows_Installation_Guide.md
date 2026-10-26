@@ -1,4 +1,4 @@
-# G Research Cockpit v1.1.3 Windows 安装、运行与环境配置指南
+# G Research Cockpit v1.1.4 Windows 安装、运行与环境配置指南
 
 > 项目目录示例：`D:\Research-Cockpit`  
 > 数据目录示例：`E:\G-Research-Workspace-Data`  

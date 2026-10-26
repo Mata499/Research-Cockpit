@@ -193,7 +193,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\build_windows_rel
 3. 将旧 bundle 和已有 Release 移到 `artifacts/release-staging/`，避开前端构建清空 `dist/`；新包校验前保留旧包，不触碰用户数据目录；
 4. 运行完整 v1.1 Release Candidate 门禁；
 5. 执行真实 Tauri Windows installer build；
-6. 把当前构建的 EXE/MSI/ZIP 收敛到 `dist\release\v1.1.3`；
+6. 把当前构建的 EXE/MSI/ZIP 收敛到 `dist\release\v1.1.4`；
 7. 生成 `release-manifest.json` 和 `SHA256SUMS.txt`；
 8. 独立重新计算文件大小和 SHA-256，确认交付目录没有混入未登记文件。
 
@@ -210,7 +210,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\build_windows_rel
 只复核已经生成的 Release 目录：
 
 ```powershell
-python ".\scripts\verify_release_artifacts.py" --project-root "D:\Research-Cockpit" --release-dir "D:\Research-Cockpit\dist\release\v1.1.3"
+python ".\scripts\verify_release_artifacts.py" --project-root "D:\Research-Cockpit" --release-dir "D:\Research-Cockpit\dist\release\v1.1.4"
 ```
 
 正常结果应为：

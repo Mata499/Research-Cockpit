@@ -437,16 +437,22 @@ pub fn send(config: &SmtpSendConfig) -> Result<SmtpSendOutcome, String> {
             &serde_json::to_vec(config).map_err(|error| error.to_string())?,
         )?;
 
-        let output = external_process::hidden_powershell()
+        let mut command = external_process::hidden_powershell();
+        command
             .arg("-File")
             .arg(&script_path)
             .env("GRC_SMTP_SEND_CONFIG", &config_path)
             .env("GRC_SMTP_SEND_OUTPUT", &output_path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|error| format!("启动 SMTP 发送失败：{error}"))?;
+            .stderr(Stdio::piped());
+        // 发信涉及多次网络往返与大附件上传，给 5 分钟上限；超时即终止，
+        // 避免服务器不响应时把后台发送任务永久占住。
+        let output = external_process::output_with_timeout(
+            command,
+            std::time::Duration::from_secs(300),
+            "SMTP 发送",
+        )?;
 
         if !output.status.success() {
             let mut detail = String::from_utf8_lossy(&output.stderr).to_string();

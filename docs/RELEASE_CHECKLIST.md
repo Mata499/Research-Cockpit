@@ -1,6 +1,6 @@
-# G Research Cockpit v1.1.3 源码 发布检查清单
+# G Research Cockpit v1.1.4 源码 发布检查清单
 
-> 当前基线：v1.1.3 源码 / 应用版本 1.1.3 / SQLite migration 038  
+> 当前基线：v1.1.4 源码 / 应用版本 1.1.4 / SQLite migration 001–040  
 > 本清单按用户当前决策：**不把压力测试作为发布必做项。**  
 > 重点是代码门禁、安装构建和基础功能冒烟检查。
 
@@ -17,7 +17,7 @@
 - [ ] 邮件远程图片默认阻止，用户可单封临时显示或在设置中显式开启；
 - [ ] `assetProtocol.scope` 不使用全盘通配符，运行时仅授权当前数据根目录；
 
-- [ ] `package.json` / `package-lock.json` / `Cargo.toml` / `Cargo.lock` / `tauri.conf.json` 的应用版本均为 `1.1.3`；
+- [ ] `package.json` / `package-lock.json` / `Cargo.toml` / `Cargo.lock` / `tauri.conf.json` 的应用版本均为 `1.1.4`；
 
 ---
 
@@ -61,7 +61,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\build_windows_rel
 构建后应得到：
 
 ```text
-dist\release\v1.1.3\
+dist\release\v1.1.4\
 ├─ *.exe / *.msi
 ├─ release-manifest.json
 └─ SHA256SUMS.txt
@@ -70,7 +70,7 @@ dist\release\v1.1.3\
 独立复核：
 
 ```powershell
-python ".\scripts\verify_release_artifacts.py" --project-root "D:\Research-Cockpit" --release-dir "D:\Research-Cockpit\dist\release\v1.1.3"
+python ".\scripts\verify_release_artifacts.py" --project-root "D:\Research-Cockpit" --release-dir "D:\Research-Cockpit\dist\release\v1.1.4"
 ```
 
 - [ ] 最终构建入口退出代码 0；
@@ -267,7 +267,7 @@ python ".\scripts\verify_release_artifacts.py" --project-root "D:\Research-Cockp
 
 # 11. 当前不要求的项目
 
-根据当前发布决策，以下不是 v1.1.3 源码 的强制发布门槛：
+根据当前发布决策，以下不是 v1.1.4 源码 的强制发布门槛：
 
 - 1000–5000 文件人工压力测试；
 - 1000 PDF 压力测试；
@@ -275,4 +275,4 @@ python ".\scripts\verify_release_artifacts.py" --project-root "D:\Research-Cockp
 - 连续运行 1 小时以上；
 - 所有 DPI / 多屏组合穷举测试。
 
-以后如需要做性能专项，可另行建立性能基线，不影响当前 v1.1.3 源码 的功能和代码基线。
+以后如需要做性能专项，可另行建立性能基线，不影响当前 v1.1.4 源码 的功能和代码基线。

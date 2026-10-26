@@ -1470,15 +1470,16 @@ pub fn restore_many(root: &Path, pool: &DbPool, ids: &[String]) -> Result<(), St
 }
 
 pub fn purge_many(root: &Path, pool: &DbPool, ids: &[String]) -> Result<(), String> {
-    let mut storage_paths = Vec::new();
-    let mut notification_markers = Vec::new();
+    struct PendingPurge {
+        id: String,
+        paths: Vec<String>,
+    }
+
+    let mut pending = Vec::new();
     {
-        let mut connection = pool.get().map_err(|error| error.to_string())?;
-        let transaction = connection
-            .transaction()
-            .map_err(|error| error.to_string())?;
+        let connection = pool.get().map_err(|error| error.to_string())?;
         for id in ids {
-            let payload: Option<String> = transaction
+            let payload: Option<String> = connection
                 .query_row(
                     "SELECT payload_json FROM trash_items WHERE id=?1",
                     params![id],
@@ -1486,49 +1487,95 @@ pub fn purge_many(root: &Path, pool: &DbPool, ids: &[String]) -> Result<(), Stri
                 )
                 .optional()
                 .map_err(|error| error.to_string())?;
+            let mut paths = Vec::new();
             if let Some(payload) = payload {
                 if let Ok(value) = serde_json::from_str::<Value>(&payload) {
                     if let Some(relative) = value["storageRelative"].as_str() {
-                        storage_paths.push(relative.to_string());
+                        paths.push(relative.to_string());
                     }
                     for key in ["personalFileVersions", "competitionFileVersions"] {
                         if let Some(rows) = value[key].as_array() {
-                            storage_paths
-                                .extend(independent_file_history::version_storage_relatives(rows));
+                            paths.extend(independent_file_history::version_storage_relatives(rows));
                         }
                     }
                 }
             }
-            notification_markers.push(format!("trash-{id}"));
+            pending.push(PendingPurge {
+                id: id.clone(),
+                paths,
+            });
+        }
+    }
+
+    // 先删物理文件，只有文件确实清理干净的条目才删除数据库记录。
+    // 反过来做会出现"提示永久删除成功、文件被占用还留在磁盘、记录却已消失"的状态：
+    // 用户既看不到它，也无法重试。
+    let mut purged_ids = Vec::new();
+    let mut cleanup_errors = Vec::new();
+    for item in pending {
+        let mut failed = false;
+        for relative in &item.paths {
+            match storage::resolve_relative(root, relative) {
+                Ok(path) => {
+                    if let Err(error) = storage::remove_path(&path) {
+                        cleanup_errors.push(format!("{}：{error}", path.display()));
+                        failed = true;
+                    }
+                }
+                Err(error) => {
+                    cleanup_errors.push(error);
+                    failed = true;
+                }
+            }
+        }
+        if !failed {
+            purged_ids.push(item.id);
+        }
+    }
+
+    if !purged_ids.is_empty() {
+        let mut connection = pool.get().map_err(|error| error.to_string())?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        for id in &purged_ids {
             transaction
                 .execute("DELETE FROM trash_items WHERE id=?1", params![id])
                 .map_err(|error| error.to_string())?;
-        }
-        for marker in &notification_markers {
             transaction
                 .execute(
                     "DELETE FROM notifications WHERE category=?1",
-                    params![marker],
+                    params![format!("trash-{id}")],
                 )
                 .map_err(|error| error.to_string())?;
         }
         transaction.commit().map_err(|error| error.to_string())?;
     }
 
-    let mut cleanup_errors = Vec::new();
-    for relative in storage_paths {
-        let path = storage::resolve_relative(root, &relative)?;
-        if let Err(error) = storage::remove_path(&path) {
-            cleanup_errors.push(format!("{}：{error}", path.display()));
-        }
-    }
     if !cleanup_errors.is_empty() {
         let connection = pool.get().map_err(|error| error.to_string())?;
-        let _ = connection.execute(
-            "INSERT INTO notifications(id,title,body,category)\
-             VALUES(?1,'回收站文件清理未完成',?2,'trash_cleanup')",
-            params![Uuid::new_v4().to_string(), cleanup_errors.join("\n")],
-        );
+        // 清理失败时记录会留在回收站，维护线程每分钟重试一次；已有未读提醒时
+        // 不再重复插入，否则用户会被同一条通知刷屏。
+        let pending_notices: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM notifications WHERE category='trash_cleanup' AND is_read=0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if pending_notices == 0 {
+            let _ = connection.execute(
+                "INSERT INTO notifications(id,title,body,category)\
+                 VALUES(?1,'回收站文件清理未完成',?2,'trash_cleanup')",
+                params![
+                    Uuid::new_v4().to_string(),
+                    format!(
+                        "{}\n\n未清理干净的记录仍保留在回收站中，关闭占用该文件的程序后可以重试。",
+                        cleanup_errors.join("\n")
+                    )
+                ],
+            );
+        }
     }
     Ok(())
 }

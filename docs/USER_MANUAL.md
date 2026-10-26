@@ -1,6 +1,6 @@
-# G Research Cockpit v1.1.3 用户操作手册
+# G Research Cockpit v1.1.4 用户操作手册
 
-> 适用版本：v1.1.3 当前源码（2026-10-19 核对）  
+> 适用版本：v1.1.4 当前源码（2026-10-19 核对）  
 > 当前数据库：SQLite migration 038  
 > 平台：Windows 10/11 64 位  
 > 数据模式：单用户、本地优先

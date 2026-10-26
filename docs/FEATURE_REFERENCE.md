@@ -1,4 +1,4 @@
-# G Research Cockpit v1.1.3 功能速查表
+# G Research Cockpit v1.1.4 功能速查表
 
 > 用于快速确认“某个功能在哪里、支持到什么程度”。详细操作见 `USER_MANUAL.md`。
 

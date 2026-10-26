@@ -91,6 +91,32 @@ pub fn copy_file_atomic(source: &Path, target: &Path) -> Result<u64, String> {
     Ok(copied)
 }
 
+/// 判断路径是否为符号链接、目录联接或其他重解析点。
+///
+/// Windows 上 `mklink /J` 不需要管理员权限，而 `FileType::is_symlink()` 对目录联接
+/// 返回 false、`is_dir()` 返回 true：只判断符号链接的话，联接会被当成普通目录递归
+/// 进去，把数据目录之外的内容整个复制进备份/迁移目标。
+#[cfg(windows)]
+fn is_link_like(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+    fs::symlink_metadata(path)
+        .map(|metadata| {
+            metadata.file_type().is_symlink()
+                || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn is_link_like(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
 pub fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
     if !source.exists() {
         return Ok(());
@@ -99,10 +125,22 @@ pub fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
         return Err(format!("源目录无效：{}", source.display()));
     }
     fs::create_dir_all(target).map_err(|error| error.to_string())?;
-    for entry in WalkDir::new(source).follow_links(false) {
+    // filter_entry 在"决定是否进入子目录"之前生效，因此重解析点不仅会被拒绝，
+    // 也不会被遍历进去。
+    let walker = WalkDir::new(source)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|entry| entry.depth() == 0 || !is_link_like(entry.path()));
+    for entry in walker {
         let entry = entry.map_err(|error| error.to_string())?;
-        if entry.file_type().is_symlink() {
-            return Err(format!("不允许复制符号链接：{}", entry.path().display()));
+        if entry.depth() == 0 {
+            continue;
+        }
+        if is_link_like(entry.path()) {
+            return Err(format!(
+                "不允许复制符号链接、目录联接或其他重解析点：{}",
+                entry.path().display()
+            ));
         }
         let relative = entry
             .path()

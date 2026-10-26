@@ -1,4 +1,4 @@
-# G Research Cockpit v1.1.3 邮件管家配置与使用指南
+# G Research Cockpit v1.1.4 邮件管家配置与使用指南
 
 > 邮件模式：本地接收/阅读 + IMAP 增量同步 + OAuth2/授权码凭据  
 > 数据安全：敏感凭据通过 Windows Credential Manager 保存，不应明文写入普通业务字段

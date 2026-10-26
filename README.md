@@ -95,4 +95,4 @@ scripts/                构建、校验与维护脚本
 
 ## 版本
 
-当前源码版本 **1.1.3**，数据库 schema **001–040**。变更记录见 [CHANGELOG](CHANGELOG.md)。
+当前源码版本 **1.1.4**，数据库 schema **001–040**。变更记录见 [CHANGELOG](CHANGELOG.md)。

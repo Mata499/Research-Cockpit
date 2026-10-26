@@ -1,4 +1,4 @@
-# G Research Cockpit v1.1.3 已知限制与使用注意事项
+# G Research Cockpit v1.1.4 已知限制与使用注意事项
 
 > 更新时间：2026-10-19  
 > 当前状态：代码门禁已通过；以下内容是**设计边界和环境注意事项**，不代表当前存在阻断发布的已知代码错误。
@@ -123,6 +123,6 @@ pdf.js Worker 和 PDF Editor 体积较大，Vite 可能给出 `chunk > 500 kB` �
 
 # 12. 构建版本字段与产品基线名称
 
-当前 `package.json`、`src-tauri/tauri.conf.json` 与 `src-tauri/Cargo.toml` 的应用版本均为 1.1.3，数据库迁移为 001–040（`LATEST_SCHEMA_VERSION = 40`）。源码修复与安装包构建是两个独立步骤；近期的源码修复不会自动更新电脑上已安装的程序，需要重新构建安装包。
+当前 `package.json`、`src-tauri/tauri.conf.json` 与 `src-tauri/Cargo.toml` 的应用版本均为 1.1.4，数据库迁移为 001–040（`LATEST_SCHEMA_VERSION = 40`）。源码修复与安装包构建是两个独立步骤；近期的源码修复不会自动更新电脑上已安装的程序，需要重新构建安装包。
 
 当前知识库的 Zotero PDF 按钮使用 Zotero 阅读器；应用内 PDF Editor 保留给存量 GRC 文献。真实账号、原生 DPI 及真实 PDF 语料的全部回归范围尚未穷举。

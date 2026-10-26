@@ -4,9 +4,10 @@ use crate::{
     db::{create_pool, database_path, DbPool},
     models::BootstrapState,
     services::{
-        backup, diagnostics, import_operation, independent_file_history, mail_action_worker,
-        mail_sync, path_operation, pdf_document_session::PdfDocumentSessionCache, storage,
-        task_control::TaskCoordinator, timezone, trash,
+        backup, data_reset, diagnostics, import_operation, independent_file_history,
+        mail_action_worker, mail_sync, path_operation,
+        pdf_document_session::PdfDocumentSessionCache, storage, task_control::TaskCoordinator,
+        timezone, trash,
     },
 };
 use parking_lot::{Mutex, MutexGuard, RwLock};
@@ -55,6 +56,10 @@ impl AppState {
             record_startup_warning(&pool, "邮件同步临时目录清理失败", &error);
         }
         backup::recover_interrupted_records(&pool)?;
+        // "清空全部数据"可能在搬文件与清空数据库之间被打断，这里按标记做回滚或收尾。
+        if let Err(error) = data_reset::recover_pending(&config.data_root, &pool) {
+            record_startup_warning(&pool, "未完成的清空数据操作处理失败", &error);
+        }
         trash::recover_pending_operations(&config.data_root, &pool)?;
         import_operation::recover_pending(&config.data_root, &pool)?;
         independent_file_history::recover_pending(&config.data_root, &pool)?;
