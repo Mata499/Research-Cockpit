@@ -117,16 +117,19 @@ export function CalendarPage() {
     void loadAccounts().catch((cause) => setError(String(cause)));
   }, []);
 
+  const selectedDateRef = useRef(selectedDate);
+  selectedDateRef.current = selectedDate;
+
   useEffect(() => {
     let canceled = false;
     let unlisten: (() => void) | undefined;
     void listen("calendar-background-sync-finished", () => {
-      void Promise.all([loadAccounts(), load(selectedDate)]).catch((cause) => setError(String(cause)));
+      void Promise.all([loadAccounts(), load(selectedDateRef.current)]).catch((cause) => setError(String(cause)));
     }).then((dispose) => {
       if (canceled) dispose(); else unlisten = dispose;
     }).catch((cause) => { if (!canceled) setError(String(cause)); });
     return () => { canceled = true; unlisten?.(); };
-  }, [selectedDate]);
+  }, []);
 
   useEffect(() => {
     setForm((current) => current.id ? current : { ...current, date: selectedDate });
@@ -296,10 +299,8 @@ export function CalendarPage() {
   };
 
   const openEdit = (event: CalendarEvent) => {
-    if (event.source === "qq" && !event.editable) return;
-    const parsedTitle = event.source === "qq"
-      ? parseQqEventTitle(event.title)
-      : { kind: "event" as QqEventKind, title: event.title };
+    if (event.source !== "qq" || !event.editable) return;
+    const parsedTitle = parseQqEventTitle(event.title);
     setForm({
       id: event.id,
       title: parsedTitle.title,
@@ -311,13 +312,13 @@ export function CalendarPage() {
       reminderMinutes: event.reminderMinutes ?? 30,
       location: event.location,
       notes: event.notes,
-      source: event.source === "qq" ? "qq" : "local",
+      source: "qq",
       accountId: event.accountId ?? "",
       calendarUrl: event.calendarUrl ?? "",
       allDay: event.allDay ?? false,
     });
     setWriteCollections([]);
-    if (event.source === "qq" && event.accountId) void fetchWriteCollections(event.accountId);
+    if (event.accountId) void fetchWriteCollections(event.accountId);
     setDrawer(true);
     setError("");
   };
@@ -325,33 +326,24 @@ export function CalendarPage() {
   const saveEvent = async () => {
     // Calendar events can only be edited here; all new events are created on the phone or QQ website.
     if (!form.id || !form.title.trim() || busy || writeCollectionsBusy || !form.date || (!form.allDay && form.endTime <= form.startTime)
-      || (form.source === "qq" && !formatQqEventTitle(form.kind, form.title))
-      || (form.source === "qq" && (!form.accountId || !form.calendarUrl))) return;
+      || !formatQqEventTitle(form.kind, form.title)
+      || !form.accountId || !form.calendarUrl) return;
     const startAt = `${form.date}T${form.allDay ? "00:00" : form.startTime}:00`;
     const endAt = `${form.date}T${form.allDay ? "00:00" : form.endTime}:00`;
     setBusy(true);
     setError("");
     try {
-      if (form.source === "qq") {
-        const input = {
-          accountId: form.accountId, calendarUrl: form.calendarUrl,
-          title: formatQqEventTitle(form.kind, form.title), startAt,
-          endAt: form.allDay ? null : endAt,
-          location: form.location, notes: form.notes, allDay: form.allDay,
-        };
-        const result = await command<QqWriteResult>("calendar_remote_event_update", { id: form.id, input });
-        setSyncNotice(result.synced
-          ? (form.kind === "event" ? "QQ 日程已保存并同步" : "QQ 待办已保存并同步；已开启待办同步时会自动出现在 Todo List")
-          : result.warning);
-        await loadAccounts();
-      } else {
-        const input = {
-          title: form.title, eventType: form.eventType,
-          startAt, endAt, location: form.location,
-          notes: form.notes, reminderMinutes: form.reminderMinutes,
-        };
-        await command("calendar_event_update", { input: { id: form.id, ...input } });
-      }
+      const input = {
+        accountId: form.accountId, calendarUrl: form.calendarUrl,
+        title: formatQqEventTitle(form.kind, form.title), startAt,
+        endAt: form.allDay ? null : endAt,
+        location: form.location, notes: form.notes, allDay: form.allDay,
+      };
+      const result = await command<QqWriteResult>("calendar_remote_event_update", { id: form.id, input });
+      setSyncNotice(result.synced
+        ? (form.kind === "event" ? "QQ 日程已保存并同步" : "QQ 待办已保存并同步；已开启待办同步时会自动出现在 Todo List")
+        : result.warning);
+      await loadAccounts();
       setDrawer(false);
       setSelectedDate(form.date);
       await load(form.date);
@@ -361,18 +353,14 @@ export function CalendarPage() {
   };
 
   const deleteEvent = async (event: CalendarEvent) => {
-    if (event.source === "qq" && !event.editable) return;
-    if (!(await confirmDelete(`确定删除日程“${event.title}”吗？${event.source === "qq" ? "该操作也会删除 QQ 服务器上的日程。" : ""}`))) return;
+    if (event.source !== "qq" || !event.editable) return;
+    if (!(await confirmDelete(`确定删除日程“${event.title}”吗？该操作也会删除 QQ 服务器上的日程。`))) return;
     setBusy(true);
     setError("");
     try {
-      if (event.source === "qq") {
-        const result = await command<QqWriteResult>("calendar_remote_event_delete", { id: event.id });
-        setSyncNotice(result.synced ? "QQ 日程已删除并完成同步" : result.warning);
-        await loadAccounts();
-      } else {
-        await command("calendar_event_delete", { id: event.id });
-      }
+      const result = await command<QqWriteResult>("calendar_remote_event_delete", { id: event.id });
+      setSyncNotice(result.synced ? "QQ 日程已删除并完成同步" : result.warning);
+      await loadAccounts();
       if (form.id === event.id) setDrawer(false);
       await load();
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
@@ -624,10 +612,6 @@ export function CalendarPage() {
                 <label className="field"><span>开始时间</span><input type="time" value={form.startTime} onChange={(event) => setForm((old) => ({ ...old, startTime: event.target.value }))} /></label>
                 <label className="field"><span>结束时间</span><input type="time" value={form.endTime} onChange={(event) => setForm((old) => ({ ...old, endTime: event.target.value }))} /></label>
                 {form.endTime <= form.startTime ? <small className="qq-event-time-error field--full">结束时间应晚于开始时间</small> : null}
-              </> : null}
-              {form.source === "local" ? <>
-                <label className="field"><span>事项类型</span><select value={form.eventType} onChange={(event) => setForm((old) => ({ ...old, eventType: event.target.value }))}><option value="research">科研</option><option value="course">课程</option><option value="deadline">截止日期</option><option value="personal">个人</option></select></label>
-                <label className="field"><span>提醒时间</span><select value={form.reminderMinutes} onChange={(event) => setForm((old) => ({ ...old, reminderMinutes: Number(event.target.value) }))}><option value={0}>准时提醒</option><option value={10}>提前 10 分钟</option><option value={30}>提前 30 分钟</option><option value={60}>提前 1 小时</option><option value={1440}>提前 1 天</option></select></label>
               </> : null}
             </div>
           </section>

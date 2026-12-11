@@ -3,7 +3,7 @@ use crate::{
     models::{
         PdfAnnotation, PdfAnnotationBatchInput, PdfAnnotationSaveInput, PdfAutoOcrInput,
         PdfAutoOcrProgress, PdfAutoOcrSummary, PdfBookmark, PdfBookmarkInput, PdfOcrIndexInput,
-        PdfOcrPageLayer, PdfPageText, PdfPageTextInput, PdfReaderDocument, PdfReadingState,
+        PdfOcrPageLayer, PdfPageTextInput, PdfReaderDocument, PdfReadingState,
         PdfReadingStateSaveInput, PdfSearchHit, PdfSearchInput, PdfSearchProgress,
     },
     services::{
@@ -553,26 +553,6 @@ ORDER BY page_number
         .map_err(|error| error.to_string())
 }
 
-fn cached_page_text(
-    pool: &DbPool,
-    literature_id: &str,
-    page_number: i64,
-) -> Result<Option<(String, String)>, String> {
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    connection
-        .query_row(
-            r#"
-SELECT source,content
-FROM pdf_page_text_cache
-WHERE literature_id=?1 AND page_number=?2
-"#,
-            params![literature_id, page_number],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(|error| error.to_string())
-}
-
 fn search_cached_text(
     pool: &DbPool,
     literature_id: &str,
@@ -1006,62 +986,6 @@ pub fn pdf_bookmarks_list(
 }
 
 #[tauri::command]
-pub fn pdf_bookmark_toggle(
-    state: State<'_, AppState>,
-    input: PdfBookmarkInput,
-) -> Result<bool, String> {
-    if input.page_number < 1 {
-        return Err("书签页码无效".into());
-    }
-    let pool = state.pool();
-    let mut connection = pool.get().map_err(|error| error.to_string())?;
-    let transaction = connection
-        .transaction()
-        .map_err(|error| error.to_string())?;
-    let existing: Option<String> = transaction
-        .query_row(
-            "SELECT id FROM literature_bookmarks WHERE literature_id=?1 AND page_number=?2",
-            params![&input.literature_id, input.page_number],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?;
-    if let Some(id) = existing {
-        transaction
-            .execute(
-                "DELETE FROM literature_annotations WHERE id=?1",
-                params![page_mark_note_id(&id)],
-            )
-            .map_err(|error| error.to_string())?;
-        transaction
-            .execute("DELETE FROM literature_bookmarks WHERE id=?1", params![id])
-            .map_err(|error| error.to_string())?;
-        transaction.commit().map_err(|error| error.to_string())?;
-        Ok(false)
-    } else {
-        let label = input
-            .label
-            .unwrap_or_default()
-            .chars()
-            .take(160)
-            .collect::<String>();
-        transaction
-            .execute(
-                "INSERT INTO literature_bookmarks(id,literature_id,page_number,label) VALUES(?1,?2,?3,?4)",
-                params![
-                    Uuid::new_v4().to_string(),
-                    input.literature_id,
-                    input.page_number,
-                    label,
-                ],
-            )
-            .map_err(|error| error.to_string())?;
-        transaction.commit().map_err(|error| error.to_string())?;
-        Ok(true)
-    }
-}
-
-#[tauri::command]
 pub fn pdf_bookmark_set(
     state: State<'_, AppState>,
     input: PdfBookmarkInput,
@@ -1098,124 +1022,6 @@ ON CONFLICT(literature_id,page_number) DO UPDATE SET label=excluded.label
         )
         .map_err(|error| error.to_string())?;
     Ok(id)
-}
-
-#[tauri::command]
-pub async fn pdf_page_text_get(
-    state: State<'_, AppState>,
-    input: PdfPageTextInput,
-) -> Result<PdfPageText, String> {
-    if input.page_number < 1 {
-        return Err("PDF 页码无效".into());
-    }
-    let (path, _) = literature_path_and_title(&state, &input.literature_id)?;
-    let pool = state.pool();
-    let literature_id = input.literature_id;
-    let page_number = input.page_number;
-    let worker_pool = pool.clone();
-    let worker_documents = state.pdf_documents();
-    tauri::async_runtime::spawn_blocking(move || {
-        let (cache, _) =
-            ensure_document_cache(&worker_pool, &worker_documents, &literature_id, &path)?;
-        if page_number > cache.total_pages {
-            return Err(format!(
-                "PDF 只有 {} 页，无法读取第 {page_number} 页",
-                cache.total_pages
-            ));
-        }
-        if let Some((source, content)) =
-            cached_page_text(&worker_pool, &literature_id, page_number)?
-        {
-            return Ok(PdfPageText {
-                literature_id,
-                page_number,
-                content,
-                source,
-            });
-        }
-        if !cache.has_text_layer {
-            return Ok(PdfPageText {
-                literature_id,
-                page_number,
-                content: String::new(),
-                source: "none".into(),
-            });
-        }
-
-        let start_page = page_number.saturating_sub(1).max(1);
-        let end_page = page_number.saturating_add(1).min(cache.total_pages);
-        let mut cached = cached_pages_in_range(&worker_pool, &literature_id, start_page, end_page)?;
-        let mut new_pages = Vec::<(i64, &str, String)>::new();
-        let mut current_content = String::new();
-        let text_source = match worker_documents.open(&path) {
-            Ok((document, _)) => {
-                let pdf_page_numbers = document.get_pages().keys().copied().collect::<Vec<_>>();
-                for ordinal in start_page..=end_page {
-                    let content = match cached.remove(&ordinal) {
-                        Some(content) => content,
-                        None => {
-                            let pdf_page_number = pdf_page_numbers
-                                .get(ordinal.saturating_sub(1) as usize)
-                                .copied()
-                                .ok_or_else(|| format!("无法定位 PDF 第 {ordinal} 页"))?;
-                            let content = normalize_page_text(
-                                document
-                                    .extract_text(&[pdf_page_number])
-                                    .unwrap_or_default(),
-                            );
-                            new_pages.push((ordinal, "text", content.clone()));
-                            content
-                        }
-                    };
-                    if ordinal == page_number {
-                        current_content = content;
-                    }
-                }
-                "text"
-            }
-            Err(native_error) => {
-                let poppler_pages =
-                    pdf_metadata::extract_pdf_page_texts_with_poppler(&path, start_page, end_page)
-                        .map_err(|fallback_error| {
-                            format!("{native_error}；读取兼容文字层也失败：{fallback_error}")
-                        })?
-                        .into_iter()
-                        .collect::<HashMap<_, _>>();
-                for ordinal in start_page..=end_page {
-                    let content = match cached.remove(&ordinal) {
-                        Some(content) => content,
-                        None => {
-                            let content = poppler_pages.get(&ordinal).cloned().unwrap_or_default();
-                            new_pages.push((ordinal, "poppler", content.clone()));
-                            content
-                        }
-                    };
-                    if ordinal == page_number {
-                        current_content = content;
-                    }
-                }
-                "poppler"
-            }
-        };
-        if !new_pages.is_empty() {
-            store_page_text_batch(
-                &worker_pool,
-                &literature_id,
-                &new_pages,
-                cache.total_pages,
-                false,
-                text_source,
-            )?;
-        }
-        Ok(PdfPageText {
-            literature_id,
-            page_number,
-            content: current_content,
-            source: text_source.into(),
-        })
-    })
-    .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -1275,87 +1081,95 @@ ORDER BY page_number,created_at
 }
 
 #[tauri::command]
-pub fn pdf_annotation_save(
+pub async fn pdf_annotation_save(
     state: State<'_, AppState>,
     input: PdfAnnotationSaveInput,
 ) -> Result<String, String> {
-    let PdfAnnotationSaveInput {
-        id,
-        literature_id,
-        page_number,
-        annotation_type,
-        selected_text,
-        content,
-        color,
-        position_json,
-        bookmark_state,
-        bookmark_id,
-    } = input;
-    if page_number < 1 {
-        return Err("批注页码无效".into());
-    }
-    if !matches!(annotation_type.as_str(), "note" | "quote" | "highlight") {
-        return Err("批注类型无效".into());
-    }
-    let selected_text = selected_text
-        .trim()
-        .chars()
-        .take(20_000)
-        .collect::<String>();
-    let content = content.trim().chars().take(20_000).collect::<String>();
-    if selected_text.is_empty() && content.is_empty() {
-        return Err("批注内容不能为空".into());
-    }
-    let color = match color.as_deref().unwrap_or("yellow") {
-        "yellow" | "green" | "blue" | "pink" => color.unwrap_or_else(|| "yellow".into()),
-        _ => "yellow".into(),
-    };
-    let position_json = position_json.unwrap_or_else(|| "{}".into());
-    serde_json::from_str::<serde_json::Value>(&position_json)
-        .map_err(|_| "批注位置数据格式无效".to_string())?;
+    let state = (*state).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let PdfAnnotationSaveInput {
+            id,
+            literature_id,
+            page_number,
+            annotation_type,
+            selected_text,
+            content,
+            color,
+            position_json,
+            bookmark_state,
+            bookmark_id,
+        } = input;
+        if page_number < 1 {
+            return Err("批注页码无效".into());
+        }
+        if !matches!(annotation_type.as_str(), "note" | "quote" | "highlight") {
+            return Err("批注类型无效".into());
+        }
+        let selected_text = selected_text
+            .trim()
+            .chars()
+            .take(20_000)
+            .collect::<String>();
+        let content = content.trim().chars().take(20_000).collect::<String>();
+        if selected_text.is_empty() && content.is_empty() {
+            return Err("批注内容不能为空".into());
+        }
+        let color = match color.as_deref().unwrap_or("yellow") {
+            "yellow" | "green" | "blue" | "pink" => color.unwrap_or_else(|| "yellow".into()),
+            _ => "yellow".into(),
+        };
+        let position_json = position_json.unwrap_or_else(|| "{}".into());
+        serde_json::from_str::<serde_json::Value>(&position_json)
+            .map_err(|_| "批注位置数据格式无效".to_string())?;
 
-    let id = id.unwrap_or_else(|| Uuid::new_v4().to_string());
-    let requested_bookmark_id = bookmark_id
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let pool = state.pool();
-    let root = state.data_root();
-    let documents = state.pdf_documents();
-    let mut connection = pool.get().map_err(|error| error.to_string())?;
-    let previous_annotation_type: Option<String> = connection
-        .query_row(
-            "SELECT annotation_type FROM literature_annotations WHERE id=?1 AND literature_id=?2",
-            params![&id, &literature_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?;
-    let writes_pdf =
-        annotation_type == "highlight" || previous_annotation_type.as_deref() == Some("highlight");
-    let source = if writes_pdf {
-        Some(literature_pdf_path(&connection, &root, &literature_id)?)
-    } else {
-        None
-    };
-    let embedded_annotation = (annotation_type == "highlight").then(|| PdfAnnotation {
-        id: id.clone(),
-        literature_id: literature_id.clone(),
-        page_number,
-        annotation_type: annotation_type.clone(),
-        selected_text: selected_text.clone(),
-        content: content.clone(),
-        color: color.clone(),
-        position_json: position_json.clone(),
-        bookmarked: bookmark_state.unwrap_or_default(),
-        created_at: String::new(),
-        updated_at: String::new(),
-    });
-    let transaction = connection
-        .transaction()
-        .map_err(|error| error.to_string())?;
-    transaction
-        .execute(
-            r#"
+        let id = id.unwrap_or_else(|| Uuid::new_v4().to_string());
+        let requested_bookmark_id = bookmark_id
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let _operation = state.operation_guard();
+        let (root, pool) = state.workspace_snapshot();
+        let documents = state.pdf_documents();
+        let mut connection = pool.get().map_err(|error| error.to_string())?;
+        let existing_record: Option<(String, String)> = connection
+            .query_row(
+                "SELECT literature_id,annotation_type FROM literature_annotations WHERE id=?1",
+                params![&id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        if let Some((existing_lit, _)) = &existing_record {
+            if existing_lit != &literature_id {
+                return Err("批注不属于当前文献，无法跨文献覆盖".into());
+            }
+        }
+        let previous_annotation_type = existing_record.map(|(_, kind)| kind);
+        let writes_pdf = annotation_type == "highlight"
+            || previous_annotation_type.as_deref() == Some("highlight");
+        let source = if writes_pdf {
+            Some(literature_pdf_path(&connection, &root, &literature_id)?)
+        } else {
+            None
+        };
+        let embedded_annotation = (annotation_type == "highlight").then(|| PdfAnnotation {
+            id: id.clone(),
+            literature_id: literature_id.clone(),
+            page_number,
+            annotation_type: annotation_type.clone(),
+            selected_text: selected_text.clone(),
+            content: content.clone(),
+            color: color.clone(),
+            position_json: position_json.clone(),
+            bookmarked: bookmark_state.unwrap_or_default(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        });
+        let transaction = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        transaction
+            .execute(
+                r#"
 INSERT INTO literature_annotations(
   id,literature_id,page_number,annotation_type,selected_text,content,color,position_json,bookmarked
 ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,COALESCE(?9,0))
@@ -1364,153 +1178,164 @@ ON CONFLICT(id) DO UPDATE SET
   selected_text=excluded.selected_text,content=excluded.content,color=excluded.color,
   position_json=excluded.position_json,
   bookmarked=COALESCE(?9,literature_annotations.bookmarked),updated_at=datetime('now')
+WHERE literature_annotations.literature_id=excluded.literature_id
 "#,
-            params![
-                &id,
-                &literature_id,
-                page_number,
-                &annotation_type,
-                &selected_text,
-                &content,
-                &color,
-                &position_json,
-                bookmark_state.map(|value| if value { 1_i64 } else { 0_i64 }),
-            ],
-        )
-        .map_err(|error| error.to_string())?;
-
-    if let (Some(_), Some(bookmark_id)) = (bookmark_state, requested_bookmark_id) {
-        transaction
-            .execute(
-                "DELETE FROM literature_annotations WHERE id=?1",
-                params![page_mark_note_id(&bookmark_id)],
+                params![
+                    &id,
+                    &literature_id,
+                    page_number,
+                    &annotation_type,
+                    &selected_text,
+                    &content,
+                    &color,
+                    &position_json,
+                    bookmark_state.map(|value| if value { 1_i64 } else { 0_i64 }),
+                ],
             )
             .map_err(|error| error.to_string())?;
-        transaction
-            .execute(
-                "DELETE FROM literature_bookmarks WHERE id=?1 AND literature_id=?2",
-                params![bookmark_id, &literature_id],
-            )
-            .map_err(|error| error.to_string())?;
-    }
 
-    let applied_rewrite = if let Some(source) = source.as_deref() {
-        let upserts = embedded_annotation.as_slice();
-        let staged = stage_pdf_annotation_rewrite(source, upserts, std::slice::from_ref(&id))?;
-        Some(staged.apply(documents.as_ref())?)
-    } else {
-        None
-    };
-    if let Err(error) = transaction.commit() {
-        if let Some(applied) = applied_rewrite {
-            return match applied.rollback(documents.as_ref()) {
-                Ok(()) => Err(format!("保存批注记录失败，原始 PDF 已恢复：{error}")),
-                Err(rollback_error) => Err(format!(
-                    "保存批注记录失败，且 PDF 自动恢复失败：{error}；{rollback_error}"
-                )),
-            };
+        if let (Some(_), Some(bookmark_id)) = (bookmark_state, requested_bookmark_id) {
+            transaction
+                .execute(
+                    "DELETE FROM literature_annotations WHERE id=?1",
+                    params![page_mark_note_id(&bookmark_id)],
+                )
+                .map_err(|error| error.to_string())?;
+            transaction
+                .execute(
+                    "DELETE FROM literature_bookmarks WHERE id=?1 AND literature_id=?2",
+                    params![bookmark_id, &literature_id],
+                )
+                .map_err(|error| error.to_string())?;
         }
-        return Err(error.to_string());
-    }
-    if let (Some(applied), Some(source)) = (applied_rewrite, source.as_deref()) {
-        let previous_signature = applied.original_signature;
-        applied.finish();
-        refresh_annotation_only_cache_signature(
-            &pool,
-            &root,
-            &literature_id,
-            source,
-            previous_signature,
-        );
-    }
-    Ok(id)
+
+        let applied_rewrite = if let Some(source) = source.as_deref() {
+            let upserts = embedded_annotation.as_slice();
+            let staged = stage_pdf_annotation_rewrite(source, upserts, std::slice::from_ref(&id))?;
+            Some(staged.apply(documents.as_ref())?)
+        } else {
+            None
+        };
+        if let Err(error) = transaction.commit() {
+            if let Some(applied) = applied_rewrite {
+                return match applied.rollback(documents.as_ref()) {
+                    Ok(()) => Err(format!("保存批注记录失败，原始 PDF 已恢复：{error}")),
+                    Err(rollback_error) => Err(format!(
+                        "保存批注记录失败，且 PDF 自动恢复失败：{error}；{rollback_error}"
+                    )),
+                };
+            }
+            return Err(error.to_string());
+        }
+        drop(connection);
+        if let (Some(applied), Some(source)) = (applied_rewrite, source.as_deref()) {
+            let previous_signature = applied.original_signature;
+            applied.finish();
+            refresh_annotation_only_cache_signature(
+                &pool,
+                &root,
+                &literature_id,
+                source,
+                previous_signature,
+            );
+        }
+        Ok(id)
+    })
+    .await
+    .map_err(|error| format!("保存 PDF 批注后台任务异常：{error}"))?
 }
 
 #[tauri::command]
-pub fn pdf_annotation_delete(
+pub async fn pdf_annotation_delete(
     state: State<'_, AppState>,
     id: String,
     bookmark_id: Option<String>,
 ) -> Result<(), String> {
-    let pool = state.pool();
-    let root = state.data_root();
-    let documents = state.pdf_documents();
-    let mut connection = pool.get().map_err(|error| error.to_string())?;
-    let transaction = connection
-        .transaction()
-        .map_err(|error| error.to_string())?;
-    let annotation_record: Option<(String, String)> = transaction
-        .query_row(
-            "SELECT literature_id,annotation_type FROM literature_annotations WHERE id=?1",
-            params![&id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?;
-    let (literature_id, annotation_type) =
-        annotation_record.ok_or_else(|| "批注不存在".to_string())?;
-    let source = if annotation_type == "highlight" {
-        Some(literature_pdf_path(&transaction, &root, &literature_id)?)
-    } else {
-        None
-    };
-
-    if let Some(bookmark_id) = bookmark_id
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-    {
-        transaction
-            .execute(
-                "DELETE FROM literature_annotations WHERE id=?1",
-                params![page_mark_note_id(&bookmark_id)],
-            )
+    let state = (*state).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = state.operation_guard();
+        let (root, pool) = state.workspace_snapshot();
+        let documents = state.pdf_documents();
+        let mut connection = pool.get().map_err(|error| error.to_string())?;
+        let transaction = connection
+            .transaction()
             .map_err(|error| error.to_string())?;
-        transaction
-            .execute(
-                "DELETE FROM literature_bookmarks WHERE id=?1 AND literature_id=?2",
-                params![bookmark_id, &literature_id],
+        let annotation_record: Option<(String, String)> = transaction
+            .query_row(
+                "SELECT literature_id,annotation_type FROM literature_annotations WHERE id=?1",
+                params![&id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
+            .optional()
             .map_err(|error| error.to_string())?;
-    }
+        let (literature_id, annotation_type) =
+            annotation_record.ok_or_else(|| "批注不存在".to_string())?;
+        let source = if annotation_type == "highlight" {
+            Some(literature_pdf_path(&transaction, &root, &literature_id)?)
+        } else {
+            None
+        };
 
-    let changed = transaction
-        .execute(
-            "DELETE FROM literature_annotations WHERE id=?1 AND literature_id=?2",
-            params![id, literature_id],
-        )
-        .map_err(|error| error.to_string())?;
-    if changed != 1 {
-        return Err("批注不存在".into());
-    }
-    let applied_rewrite = if let Some(source) = source.as_deref() {
-        let staged = stage_pdf_annotation_rewrite(source, &[], std::slice::from_ref(&id))?;
-        Some(staged.apply(documents.as_ref())?)
-    } else {
-        None
-    };
-    if let Err(error) = transaction.commit() {
-        if let Some(applied) = applied_rewrite {
-            return match applied.rollback(documents.as_ref()) {
-                Ok(()) => Err(format!("删除批注记录失败，原始 PDF 已恢复：{error}")),
-                Err(rollback_error) => Err(format!(
-                    "删除批注记录失败，且 PDF 自动恢复失败：{error}；{rollback_error}"
-                )),
-            };
+        if let Some(bookmark_id) = bookmark_id
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+        {
+            transaction
+                .execute(
+                    "DELETE FROM literature_annotations WHERE id=?1",
+                    params![page_mark_note_id(&bookmark_id)],
+                )
+                .map_err(|error| error.to_string())?;
+            transaction
+                .execute(
+                    "DELETE FROM literature_bookmarks WHERE id=?1 AND literature_id=?2",
+                    params![bookmark_id, &literature_id],
+                )
+                .map_err(|error| error.to_string())?;
         }
-        return Err(error.to_string());
-    }
-    if let (Some(applied), Some(source)) = (applied_rewrite, source.as_deref()) {
-        let previous_signature = applied.original_signature;
-        applied.finish();
-        refresh_annotation_only_cache_signature(
-            &pool,
-            &root,
-            &literature_id,
-            source,
-            previous_signature,
-        );
-    }
-    Ok(())
+
+        let changed = transaction
+            .execute(
+                "DELETE FROM literature_annotations WHERE id=?1 AND literature_id=?2",
+                params![id, literature_id],
+            )
+            .map_err(|error| error.to_string())?;
+        if changed != 1 {
+            return Err("批注不存在".into());
+        }
+        let applied_rewrite = if let Some(source) = source.as_deref() {
+            let staged = stage_pdf_annotation_rewrite(source, &[], std::slice::from_ref(&id))?;
+            Some(staged.apply(documents.as_ref())?)
+        } else {
+            None
+        };
+        if let Err(error) = transaction.commit() {
+            if let Some(applied) = applied_rewrite {
+                return match applied.rollback(documents.as_ref()) {
+                    Ok(()) => Err(format!("删除批注记录失败，原始 PDF 已恢复：{error}")),
+                    Err(rollback_error) => Err(format!(
+                        "删除批注记录失败，且 PDF 自动恢复失败：{error}；{rollback_error}"
+                    )),
+                };
+            }
+            return Err(error.to_string());
+        }
+        drop(connection);
+        if let (Some(applied), Some(source)) = (applied_rewrite, source.as_deref()) {
+            let previous_signature = applied.original_signature;
+            applied.finish();
+            refresh_annotation_only_cache_signature(
+                &pool,
+                &root,
+                &literature_id,
+                source,
+                previous_signature,
+            );
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| format!("删除 PDF 批注后台任务异常：{error}"))?
 }
 
 fn normalized_annotation_ids(input: &PdfAnnotationBatchInput) -> Result<Vec<String>, String> {
@@ -2337,88 +2162,94 @@ fn write_annotated_pdf_copy(
 }
 
 #[tauri::command]
-pub fn pdf_annotations_delete_batch(
+pub async fn pdf_annotations_delete_batch(
     state: State<'_, AppState>,
     input: PdfAnnotationBatchInput,
 ) -> Result<i64, String> {
-    let ids = normalized_annotation_ids(&input)?;
-    let bookmark_ids = normalized_bookmark_ids(&input)?;
-    let pool = state.pool();
-    let root = state.data_root();
-    let documents = state.pdf_documents();
-    let mut connection = pool.get().map_err(|error| error.to_string())?;
-    let annotations = selected_annotations(&connection, &input.literature_id, &ids)?;
-    let highlight_ids = annotations
-        .iter()
-        .filter(|annotation| annotation.annotation_type == "highlight")
-        .map(|annotation| annotation.id.clone())
-        .collect::<Vec<_>>();
-    let source = if highlight_ids.is_empty() {
-        None
-    } else {
-        Some(literature_pdf_path(
-            &connection,
-            &root,
-            &input.literature_id,
-        )?)
-    };
-    let transaction = connection
-        .transaction()
-        .map_err(|error| error.to_string())?;
-
-    for bookmark_id in bookmark_ids {
-        transaction
-            .execute(
-                "DELETE FROM literature_annotations WHERE id=?1",
-                params![page_mark_note_id(&bookmark_id)],
-            )
+    let state = (*state).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let ids = normalized_annotation_ids(&input)?;
+        let bookmark_ids = normalized_bookmark_ids(&input)?;
+        let _operation = state.operation_guard();
+        let (root, pool) = state.workspace_snapshot();
+        let documents = state.pdf_documents();
+        let mut connection = pool.get().map_err(|error| error.to_string())?;
+        let annotations = selected_annotations(&connection, &input.literature_id, &ids)?;
+        let highlight_ids = annotations
+            .iter()
+            .filter(|annotation| annotation.annotation_type == "highlight")
+            .map(|annotation| annotation.id.clone())
+            .collect::<Vec<_>>();
+        let source = if highlight_ids.is_empty() {
+            None
+        } else {
+            Some(literature_pdf_path(
+                &connection,
+                &root,
+                &input.literature_id,
+            )?)
+        };
+        let transaction = connection
+            .transaction()
             .map_err(|error| error.to_string())?;
-        transaction
-            .execute(
-                "DELETE FROM literature_bookmarks WHERE id=?1 AND literature_id=?2",
-                params![bookmark_id, &input.literature_id],
-            )
-            .map_err(|error| error.to_string())?;
-    }
 
-    let mut deleted = 0i64;
-    for id in &ids {
-        deleted += transaction
-            .execute(
-                "DELETE FROM literature_annotations WHERE id=?1 AND literature_id=?2",
-                params![id, &input.literature_id],
-            )
-            .map_err(|error| error.to_string())? as i64;
-    }
-    let applied_rewrite = if let Some(source) = source.as_deref() {
-        let staged = stage_pdf_annotation_rewrite(source, &[], &highlight_ids)?;
-        Some(staged.apply(documents.as_ref())?)
-    } else {
-        None
-    };
-    if let Err(error) = transaction.commit() {
-        if let Some(applied) = applied_rewrite {
-            return match applied.rollback(documents.as_ref()) {
-                Ok(()) => Err(format!("批量删除记录失败，原始 PDF 已恢复：{error}")),
-                Err(rollback_error) => Err(format!(
-                    "批量删除记录失败，且 PDF 自动恢复失败：{error}；{rollback_error}"
-                )),
-            };
+        for bookmark_id in bookmark_ids {
+            transaction
+                .execute(
+                    "DELETE FROM literature_annotations WHERE id=?1",
+                    params![page_mark_note_id(&bookmark_id)],
+                )
+                .map_err(|error| error.to_string())?;
+            transaction
+                .execute(
+                    "DELETE FROM literature_bookmarks WHERE id=?1 AND literature_id=?2",
+                    params![bookmark_id, &input.literature_id],
+                )
+                .map_err(|error| error.to_string())?;
         }
-        return Err(error.to_string());
-    }
-    if let (Some(applied), Some(source)) = (applied_rewrite, source.as_deref()) {
-        let previous_signature = applied.original_signature;
-        applied.finish();
-        refresh_annotation_only_cache_signature(
-            &pool,
-            &root,
-            &input.literature_id,
-            source,
-            previous_signature,
-        );
-    }
-    Ok(deleted)
+
+        let mut deleted = 0i64;
+        for id in &ids {
+            deleted += transaction
+                .execute(
+                    "DELETE FROM literature_annotations WHERE id=?1 AND literature_id=?2",
+                    params![id, &input.literature_id],
+                )
+                .map_err(|error| error.to_string())? as i64;
+        }
+        let applied_rewrite = if let Some(source) = source.as_deref() {
+            let staged = stage_pdf_annotation_rewrite(source, &[], &highlight_ids)?;
+            Some(staged.apply(documents.as_ref())?)
+        } else {
+            None
+        };
+        if let Err(error) = transaction.commit() {
+            if let Some(applied) = applied_rewrite {
+                return match applied.rollback(documents.as_ref()) {
+                    Ok(()) => Err(format!("批量删除记录失败，原始 PDF 已恢复：{error}")),
+                    Err(rollback_error) => Err(format!(
+                        "批量删除记录失败，且 PDF 自动恢复失败：{error}；{rollback_error}"
+                    )),
+                };
+            }
+            return Err(error.to_string());
+        }
+        drop(connection);
+        if let (Some(applied), Some(source)) = (applied_rewrite, source.as_deref()) {
+            let previous_signature = applied.original_signature;
+            applied.finish();
+            refresh_annotation_only_cache_signature(
+                &pool,
+                &root,
+                &input.literature_id,
+                source,
+                previous_signature,
+            );
+        }
+        Ok(deleted)
+    })
+    .await
+    .map_err(|error| format!("批量删除 PDF 批注后台任务异常：{error}"))?
 }
 
 #[tauri::command]
@@ -2499,83 +2330,94 @@ pub fn pdf_annotations_export_markdown(
 }
 
 #[tauri::command]
-pub fn pdf_annotations_export_pdf(
+pub async fn pdf_annotations_export_pdf(
     state: State<'_, AppState>,
     input: PdfAnnotationBatchInput,
 ) -> Result<String, String> {
-    let ids = normalized_annotation_ids(&input)?;
-    let root = state.data_root();
-    let pool = state.pool();
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    let annotations = selected_annotations(&connection, &input.literature_id, &ids)?;
-    if annotations
-        .iter()
-        .any(|annotation| annotation.annotation_type != "highlight")
-    {
-        return Err("写入 PDF 副本时只能选择高亮批注".into());
-    }
-    let (source, title) = literature_path_and_title(&state, &input.literature_id)?;
-    let exports = root.join("exports");
-    let stamp = timezone::now().format("%Y%m%d-%H%M%S");
-    let unique = Uuid::new_v4().to_string();
-    let short = unique.chars().take(8).collect::<String>();
-    let path = exports.join(format!(
-        "annotated-{}-{stamp}-{short}.pdf",
-        safe_export_stem(&title)
-    ));
-    write_annotated_pdf_copy(&source, &path, &annotations)?;
-    Ok(path.to_string_lossy().to_string())
+    let state = (*state).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let ids = normalized_annotation_ids(&input)?;
+        let (root, pool) = state.workspace_snapshot();
+        let annotations = {
+            let connection = pool.get().map_err(|error| error.to_string())?;
+            selected_annotations(&connection, &input.literature_id, &ids)?
+        };
+        if annotations
+            .iter()
+            .any(|annotation| annotation.annotation_type != "highlight")
+        {
+            return Err("写入 PDF 副本时只能选择高亮批注".into());
+        }
+        let (source, title) = literature_path_and_title(&state, &input.literature_id)?;
+        let exports = root.join("exports");
+        let stamp = timezone::now().format("%Y%m%d-%H%M%S");
+        let unique = Uuid::new_v4().to_string();
+        let short = unique.chars().take(8).collect::<String>();
+        let path = exports.join(format!(
+            "annotated-{}-{stamp}-{short}.pdf",
+            safe_export_stem(&title)
+        ));
+        write_annotated_pdf_copy(&source, &path, &annotations)?;
+        Ok(path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|error| format!("导出带批注 PDF 后台任务异常：{error}"))?
 }
 
 #[tauri::command]
-pub fn pdf_annotations_sync_to_source(
+pub async fn pdf_annotations_sync_to_source(
     state: State<'_, AppState>,
     literature_id: String,
 ) -> Result<i64, String> {
-    let root = state.data_root();
-    let pool = state.pool();
-    let documents = state.pdf_documents();
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    let source = literature_pdf_path(&connection, &root, &literature_id)?;
-    let annotations = {
-        let mut statement = connection
-            .prepare(
-                r#"
+    let state = (*state).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = state.operation_guard();
+        let (root, pool) = state.workspace_snapshot();
+        let documents = state.pdf_documents();
+        let connection = pool.get().map_err(|error| error.to_string())?;
+        let source = literature_pdf_path(&connection, &root, &literature_id)?;
+        let annotations = {
+            let mut statement = connection
+                .prepare(
+                    r#"
 SELECT id,literature_id,page_number,annotation_type,selected_text,content,color,
        position_json,bookmarked,created_at,updated_at
 FROM literature_annotations
 WHERE literature_id=?1 AND annotation_type='highlight'
 ORDER BY page_number,created_at,id
 "#,
-            )
-            .map_err(|error| error.to_string())?;
-        let annotations = statement
-            .query_map(params![&literature_id], map_annotation)
-            .map_err(|error| error.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
-        annotations
-    };
-    if annotations.is_empty() {
-        return Ok(0);
-    }
-    drop(connection);
-    let staged = stage_pdf_annotation_rewrite(&source, &annotations, &[])?;
-    let applied = staged.apply(documents.as_ref())?;
-    let previous_signature = applied.original_signature;
-    applied.finish();
-    refresh_annotation_only_cache_signature(
-        &pool,
-        &root,
-        &literature_id,
-        &source,
-        previous_signature,
-    );
-    Ok(annotations.len() as i64)
+                )
+                .map_err(|error| error.to_string())?;
+            let annotations = statement
+                .query_map(params![&literature_id], map_annotation)
+                .map_err(|error| error.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?;
+            annotations
+        };
+        if annotations.is_empty() {
+            return Ok(0);
+        }
+        drop(connection);
+        let staged = stage_pdf_annotation_rewrite(&source, &annotations, &[])?;
+        let applied = staged.apply(documents.as_ref())?;
+        let previous_signature = applied.original_signature;
+        applied.finish();
+        refresh_annotation_only_cache_signature(
+            &pool,
+            &root,
+            &literature_id,
+            &source,
+            previous_signature,
+        );
+        Ok(annotations.len() as i64)
+    })
+    .await
+    .map_err(|error| format!("同步 PDF 高亮后台任务异常：{error}"))?
 }
 
 #[tauri::command]
-pub fn pdf_external_highlight_delete(
+pub async fn pdf_external_highlight_delete(
     state: State<'_, AppState>,
     literature_id: String,
     page_number: i64,
@@ -2584,24 +2426,29 @@ pub fn pdf_external_highlight_delete(
     if annotation_id.trim().is_empty() {
         return Err("外部高亮标识无效".into());
     }
-    let root = state.data_root();
-    let pool = state.pool();
-    let documents = state.pdf_documents();
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    let source = literature_pdf_path(&connection, &root, &literature_id)?;
-    drop(connection);
-    let staged = stage_external_highlight_delete(&source, page_number, annotation_id.trim())?;
-    let applied = staged.apply(documents.as_ref())?;
-    let previous_signature = applied.original_signature;
-    applied.finish();
-    refresh_annotation_only_cache_signature(
-        &pool,
-        &root,
-        &literature_id,
-        &source,
-        previous_signature,
-    );
-    Ok(())
+    let state = (*state).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = state.operation_guard();
+        let (root, pool) = state.workspace_snapshot();
+        let documents = state.pdf_documents();
+        let connection = pool.get().map_err(|error| error.to_string())?;
+        let source = literature_pdf_path(&connection, &root, &literature_id)?;
+        drop(connection);
+        let staged = stage_external_highlight_delete(&source, page_number, annotation_id.trim())?;
+        let applied = staged.apply(documents.as_ref())?;
+        let previous_signature = applied.original_signature;
+        applied.finish();
+        refresh_annotation_only_cache_signature(
+            &pool,
+            &root,
+            &literature_id,
+            &source,
+            previous_signature,
+        );
+        Ok(())
+    })
+    .await
+    .map_err(|error| format!("删除 PDF 外部高亮后台任务异常：{error}"))?
 }
 
 #[tauri::command]

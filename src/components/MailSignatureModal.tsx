@@ -28,6 +28,8 @@ export function MailSignatureModal({ open, account, onClose }: MailSignatureModa
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  const [retryCount, setRetryCount] = useState(0);
+
   useEffect(() => {
     if (!open || !account) return;
     let cancelled = false;
@@ -44,10 +46,12 @@ export function MailSignatureModal({ open, account, onClose }: MailSignatureModa
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [account?.id, open]);
+  }, [account?.id, open, retryCount]);
+
+  const ready = Boolean(account && !loading && !error && signature.accountId === account.id);
 
   const save = async () => {
-    if (!account || saving) return;
+    if (!account || saving || !ready) return;
     setSaving(true);
     setError("");
     try {
@@ -66,11 +70,16 @@ export function MailSignatureModal({ open, account, onClose }: MailSignatureModa
       open={open && Boolean(account)}
       title={account ? `${account.displayName} · 邮件签名` : "邮件签名"}
       onClose={onClose}
-      footer={<div className="modal-actions"><button className="button button--secondary" onClick={onClose}>取消</button><button className="button" disabled={loading || saving} onClick={() => void save()}><Save size={15} />{saving ? "正在保存…" : "保存签名"}</button></div>}
+      footer={<div className="modal-actions"><button className="button button--secondary" onClick={onClose}>取消</button><button className="button" disabled={!ready || saving} onClick={() => void save()}><Save size={15} />{saving ? "正在保存…" : "保存签名"}</button></div>}
     >
       {account ? <div className="mail-signature-settings">
         <p className="muted-block">签名按发件邮箱独立保存。新建邮件、回复和转发可以分别决定是否自动插入。</p>
-        {loading || signature.accountId !== account.id ? <p className="muted-block">正在读取签名…</p> : <>
+        {loading ? <p className="muted-block">正在读取签名…</p> : error && signature.accountId !== account.id ? (
+          <div className="mail-compose-warning">
+            <span>{error}</span>
+            <button type="button" className="button button--secondary button--small" onClick={() => setRetryCount((value) => value + 1)}>重试</button>
+          </div>
+        ) : signature.accountId !== account.id ? <p className="muted-block">正在读取签名…</p> : <>
           <MailRichTextEditor
             key={account.id}
             initialHtml={signature.bodyHtml}
@@ -84,7 +93,7 @@ export function MailSignatureModal({ open, account, onClose }: MailSignatureModa
             <label><input type="checkbox" checked={signature.includeForward} onChange={(event) => setSignature((current) => ({ ...current, includeForward: event.target.checked }))} />转发自动插入</label>
           </div>
         </>}
-        {error ? <div className="mail-compose-warning">{error}</div> : null}
+        {error && signature.accountId === account.id ? <div className="mail-compose-warning">{error}</div> : null}
       </div> : null}
     </Modal>
   );

@@ -24,6 +24,7 @@ import { PageHeader } from "../components/PageHeader";
 import { TransientNotice } from "../components/TransientNotice";
 import { command } from "../lib/backend";
 import { requestConfirm } from "../lib/confirm";
+import { formatBytes } from "../lib/format";
 import { formatBeijingDateTime } from "../lib/timezone";
 import { useUiStore } from "../store/ui";
 import type {
@@ -80,14 +81,6 @@ const exportLabels: Record<string, string> = {
   project_report_formal: "正式项目报告",
   project_report_review: "个人复盘报告",
   diagnostics: "诊断报告",
-};
-
-const formatBytes = (value: number) => {
-  if (!Number.isFinite(value) || value <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
-  const amount = value / 1024 ** index;
-  return `${amount >= 100 || index === 0 ? amount.toFixed(0) : amount.toFixed(1)} ${units[index]}`;
 };
 
 export function SettingsPage() {

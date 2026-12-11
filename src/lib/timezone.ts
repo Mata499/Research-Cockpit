@@ -17,13 +17,6 @@ const dateTimeFormatter = new Intl.DateTimeFormat("zh-CN", {
   hourCycle: "h23",
 });
 
-const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
-  timeZone: BEIJING_TIME_ZONE,
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-
 function parts(date: Date) {
   return Object.fromEntries(
     new Intl.DateTimeFormat("en-CA", {
@@ -69,12 +62,6 @@ export function formatBeijingDateTime(value: string | Date | null | undefined, f
   return dateTimeFormatter.format(date).replaceAll("/", "-");
 }
 
-export function formatBeijingTime(value: string | Date | null | undefined, fallback = "—") {
-  const date = value instanceof Date ? value : parseAppDateTime(value);
-  if (!date || Number.isNaN(date.getTime())) return fallback;
-  return timeFormatter.format(date);
-}
-
 export function beijingToday(date = new Date()) {
   const value = parts(date);
   return `${value.year}-${value.month}-${value.day}`;
@@ -84,11 +71,6 @@ export function beijingCurrentYear(date = new Date()) {
   return Number(parts(date).year);
 }
 
-
-export function beijingNowIso(date = new Date()) {
-  const value = parts(date);
-  return `${value.year}-${value.month}-${value.day}T${value.hour}:${value.minute}:${value.second}+08:00`;
-}
 
 export function beijingDateLabel(date = new Date()) {
   return new Intl.DateTimeFormat("zh-CN", {

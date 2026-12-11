@@ -22,12 +22,6 @@ export function ConfirmHost() {
         settleConfirm(false);
         return;
       }
-      if (event.key === "Enter") {
-        event.preventDefault();
-        event.stopPropagation();
-        settleConfirm(true);
-        return;
-      }
       if (event.key !== "Tab") return;
       const buttons = Array.from(dialogRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
       if (!buttons.length) {

@@ -1,6 +1,8 @@
 use crate::{
+    commands::projects::{ensure_project_mutable, recompute_project},
+    db::escape_like,
     models::*,
-    services::{backup, data_reset, diagnostics, file_drop, timezone, trash},
+    services::{backup, data_reset, diagnostics, timezone, trash},
     state::AppState,
 };
 use chrono::{Datelike, NaiveTime, Timelike};
@@ -41,56 +43,50 @@ pub fn client_error_log(
     );
 }
 
-#[tauri::command]
-pub fn drag_drop_diagnostics() -> file_drop::DragDropDiagnostics {
-    file_drop::diagnostics()
-}
-
-fn update_asset_protocol_root(
-    app: &AppHandle,
-    state: &AppState,
+async fn update_asset_protocol_root(
+    app: AppHandle,
+    state: AppState,
     target: PathBuf,
     migrate: bool,
 ) -> Result<BootstrapState, String> {
     let previous = state.data_root();
-    let scope = app.asset_protocol_scope();
-    scope
-        .allow_directory(&target, true)
-        .map_err(|error| format!("无法授权新的数据目录用于 PDF 阅读：{error}"))?;
-
-    let result = if migrate {
-        state.migrate_data_root(target.clone())
-    } else {
-        state.set_data_root(target.clone())
-    };
-
-    match result {
-        Ok(bootstrap) => {
-            if previous != target {
-                let _ = scope.forbid_directory(previous, true);
-            }
-            Ok(bootstrap)
+    let target_for_work = target.clone();
+    let bootstrap = tauri::async_runtime::spawn_blocking(move || {
+        if migrate {
+            state.migrate_data_root(target_for_work)
+        } else {
+            state.set_data_root(target_for_work)
         }
-        Err(error) => Err(error),
+    })
+    .await
+    .map_err(|error| format!("数据目录切换后台任务异常：{error}"))??;
+
+    let scope = app.asset_protocol_scope();
+    if let Err(error) = scope.allow_directory(&target, true) {
+        return Err(format!("数据目录已切换，但授权 PDF 阅读目录失败：{error}"));
     }
+    if previous != target {
+        let _ = scope.forbid_directory(previous, true);
+    }
+    Ok(bootstrap)
 }
 
 #[tauri::command]
-pub fn set_data_root(
+pub async fn set_data_root(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<BootstrapState, String> {
-    update_asset_protocol_root(&app, &state, PathBuf::from(path), false)
+    update_asset_protocol_root(app, (*state).clone(), PathBuf::from(path), false).await
 }
 
 #[tauri::command]
-pub fn migrate_data_root(
+pub async fn migrate_data_root(
     app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> Result<BootstrapState, String> {
-    update_asset_protocol_root(&app, &state, PathBuf::from(path), true)
+    update_asset_protocol_root(app, (*state).clone(), PathBuf::from(path), true).await
 }
 
 #[tauri::command]
@@ -124,7 +120,7 @@ pub fn quick_captures_list(
 ) -> Result<CursorPage<QuickCaptureItem>, String> {
     let pool = state.pool();
     let connection = pool.get().map_err(|error| error.to_string())?;
-    let query = args.query.unwrap_or_default();
+    let query = escape_like(&args.query.unwrap_or_default());
     let category = args.category.unwrap_or_default();
     if !category.is_empty() {
         validate_quick_capture_category(&category)?;
@@ -132,7 +128,7 @@ pub fn quick_captures_list(
     let processed = args.processed.map(i64::from).unwrap_or(-1);
     let offset = args.offset.unwrap_or(0).max(0);
     let limit = args.limit.unwrap_or(200).clamp(1, 1000);
-    let where_sql = "WHERE (?1='' OR content LIKE '%'||?1||'%') \
+    let where_sql = "WHERE (?1='' OR content LIKE '%'||?1||'%' ESCAPE '\\') \
                      AND (?2='' OR category=?2) \
                      AND (?3=-1 OR processed=?3)";
     let total: i64 = connection
@@ -228,18 +224,7 @@ pub fn quick_capture_convert_to_todo(
     let transaction = connection
         .transaction()
         .map_err(|error| error.to_string())?;
-    let (content, processed): (String, i64) = transaction
-        .query_row(
-            "SELECT content,processed FROM quick_captures WHERE id=?1",
-            params![id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "快速记录不存在或已被删除".to_string())?;
-    if processed != 0 {
-        return Err("该快速记录已经处理，请先恢复为未处理后再转换".into());
-    }
+    let content = capture_content_for_conversion(&transaction, &id)?;
     let title = quick_capture_title(&content);
     let todo_id = Uuid::new_v4().to_string();
     transaction
@@ -248,12 +233,7 @@ pub fn quick_capture_convert_to_todo(
             params![todo_id, title],
         )
         .map_err(|error| error.to_string())?;
-    transaction
-        .execute(
-            "INSERT INTO quick_capture_conversions(id,quick_capture_id,target_type,target_id) VALUES(?1,?2,'todo',?3)",
-            params![Uuid::new_v4().to_string(), id, todo_id],
-        )
-        .map_err(|error| error.to_string())?;
+    record_capture_conversion(&transaction, &id, "todo", &todo_id)?;
     mark_capture_processed(&transaction, &id)?;
     transaction.commit().map_err(|error| error.to_string())?;
     Ok(todo_id)
@@ -279,6 +259,7 @@ pub fn quick_capture_convert_to_task(
         .transaction()
         .map_err(|error| error.to_string())?;
     let content = capture_content_for_conversion(&transaction, &input.id)?;
+    ensure_project_mutable(&transaction, &input.project_id)?;
     let stage_project: Option<String> = transaction
         .query_row(
             "SELECT project_id FROM project_stages WHERE id=?1",
@@ -297,6 +278,7 @@ pub fn quick_capture_convert_to_task(
             params![task_id, input.project_id, input.stage_id, quick_capture_title(&content), content, input.importance, input.weight],
         )
         .map_err(|error| error.to_string())?;
+    recompute_project(&transaction, &input.project_id)?;
     record_capture_conversion(&transaction, &input.id, "task", &task_id)?;
     mark_capture_processed(&transaction, &input.id)?;
     transaction.commit().map_err(|error| error.to_string())?;
@@ -594,7 +576,7 @@ pub fn global_search(
 
     // The trigram tokenizer does not index one- or two-character terms. Use a
     // bounded LIKE fallback so common Chinese searches such as “阻燃” still work.
-    let raw = tokens.join(" ");
+    let raw = escape_like(&tokens.join(" "));
     let contains = format!("%{raw}%");
     let prefix = format!("{raw}%");
     let mut items = Vec::new();
@@ -605,16 +587,16 @@ pub fn global_search(
         }
         let sql = format!(
             "SELECT entity_type,entity_id,title,subtitle,\
-                    CASE WHEN body LIKE ?1 COLLATE NOCASE THEN substr(body,1,220) ELSE '' END,\
+                    CASE WHEN body LIKE ?1 ESCAPE '\\' COLLATE NOCASE THEN substr(body,1,220) ELSE '' END,\
                     action_path,0.0 \
              FROM global_search_v2 \
-             WHERE (title LIKE ?1 COLLATE NOCASE \
-                OR subtitle LIKE ?1 COLLATE NOCASE \
-                OR body LIKE ?1 COLLATE NOCASE) \
+             WHERE (title LIKE ?1 ESCAPE '\\' COLLATE NOCASE \
+                OR subtitle LIKE ?1 ESCAPE '\\' COLLATE NOCASE \
+                OR body LIKE ?1 ESCAPE '\\' COLLATE NOCASE) \
                AND {filter} \
              ORDER BY CASE \
-                        WHEN title LIKE ?2 COLLATE NOCASE THEN 0 \
-                        WHEN subtitle LIKE ?2 COLLATE NOCASE THEN 1 \
+                        WHEN title LIKE ?2 ESCAPE '\\' COLLATE NOCASE THEN 0 \
+                        WHEN subtitle LIKE ?2 ESCAPE '\\' COLLATE NOCASE THEN 1 \
                         ELSE 2 \
                       END,title \
              LIMIT ?3"
@@ -650,8 +632,8 @@ pub fn notifications_list(
     limit: Option<i64>,
 ) -> Result<Vec<NotificationItem>, String> {
     let pool = state.pool();
-    let connection = pool.get().map_err(|error| error.to_string())?;
     trash::ensure_notifications(&pool)?;
+    let connection = pool.get().map_err(|error| error.to_string())?;
 
     let order = if unread_first.unwrap_or(true) {
         "is_read ASC,created_at DESC"
@@ -847,13 +829,18 @@ pub async fn backup_create(
 }
 
 #[tauri::command]
-pub fn backup_verify(
+pub async fn backup_verify(
     state: State<'_, AppState>,
     archive_path: String,
 ) -> Result<BackupVerificationReport, String> {
-    let _operation = state.operation_guard();
-    let root = state.data_root();
-    backup::verify_backup(&root, &PathBuf::from(archive_path))
+    let state = (*state).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = state.operation_guard();
+        let root = state.data_root();
+        backup::verify_backup(&root, &PathBuf::from(archive_path))
+    })
+    .await
+    .map_err(|error| format!("备份校验后台任务异常：{error}"))?
 }
 
 #[tauri::command]
@@ -875,7 +862,6 @@ pub async fn backup_prepare_restore(
 
 #[tauri::command]
 pub fn trash_list(state: State<'_, AppState>) -> Result<Vec<TrashItem>, String> {
-    let _operation = state.operation_guard();
     // Expired items are purged by the background maintenance loop every minute;
     // keep this list read-only so opening the trash never blocks on mass deletion.
     let pool = state.pool();

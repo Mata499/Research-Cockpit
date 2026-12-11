@@ -86,7 +86,7 @@ pub fn run() {
                 Ok(false) => {}
                 Err(error) => record_maintenance_error(&state, "文献物理目录状态检查失败", &error),
             }
-            install_panic_logging(pool.clone());
+            install_panic_logging(state.clone());
             let maintenance_state = state.clone();
             let mail_sync_state = state.clone();
             let calendar_sync_state = state.clone();
@@ -103,8 +103,7 @@ pub fn run() {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     {
                         let _operation = maintenance_state.operation_guard();
-                        let root = maintenance_state.data_root();
-                        let pool = maintenance_state.pool();
+                        let (root, pool) = maintenance_state.workspace_snapshot();
                         if let Err(error) =
                             services::backup::run_automatic_backup_if_due(&root, &pool)
                         {
@@ -113,8 +112,7 @@ pub fn run() {
                     }
                     {
                         let _operation = maintenance_state.operation_guard();
-                        let root = maintenance_state.data_root();
-                        let pool = maintenance_state.pool();
+                        let (root, pool) = maintenance_state.workspace_snapshot();
                         if let Err(error) = services::trash::purge_expired(&root, &pool) {
                             record_maintenance_error(
                                 &maintenance_state,
@@ -126,8 +124,7 @@ pub fn run() {
                     }
                     {
                         let _operation = maintenance_state.operation_guard();
-                        let root = maintenance_state.data_root();
-                        let pool = maintenance_state.pool();
+                        let (root, pool) = maintenance_state.workspace_snapshot();
                         if let Err(error) = run_file_watch_if_due(&root, &pool) {
                             record_maintenance_error(
                                 &maintenance_state,
@@ -224,7 +221,6 @@ pub fn run() {
             commands::personal_files::personal_file_rename,
             commands::personal_files::personal_file_move,
             commands::personal_files::personal_file_delete,
-            commands::system::drag_drop_diagnostics,
             commands::system::set_data_root,
             commands::system::migrate_data_root,
             commands::system::quick_capture_create,
@@ -237,6 +233,7 @@ pub fn run() {
             commands::system::quick_capture_convert_to_knowledge_card,
             commands::system::quick_capture_delete,
             commands::system::global_search,
+            commands::locate::locate_entity,
             commands::system::notifications_list,
             commands::system::settings_get,
             commands::system::settings_save,
@@ -269,34 +266,19 @@ pub fn run() {
             commands::projects::experiment_files_attach,
             commands::projects::experiment_file_unlink,
             commands::knowledge::literature_folders_list,
-            commands::knowledge::literature_folder_create,
             commands::knowledge::literature_folder_reveal,
-            commands::knowledge::literature_folder_update,
-            commands::knowledge::literature_folder_delete,
             commands::zotero::zotero_cached,
             commands::zotero::zotero_refresh,
             commands::zotero::zotero_open_item,
+            commands::zotero_project::zotero_all_linked_item_keys,
             commands::zotero_project::zotero_projects_list,
             commands::zotero_project::zotero_linked_projects,
             commands::zotero_project::zotero_project_items,
             commands::zotero_project::zotero_project_link,
             commands::zotero_project::zotero_project_unlink,
-            commands::knowledge::literature_list,
-            commands::knowledge::literature_analyze_pdfs,
-            commands::knowledge::literature_crossref_lookup,
-            commands::knowledge::literature_preview_page,
-            commands::knowledge::literature_preview_release,
-            commands::knowledge::literature_create,
-            commands::knowledge::literature_update,
-            commands::knowledge::literature_content_update,
-            commands::knowledge::literature_move,
-            commands::knowledge::literature_delete,
-            commands::knowledge::literature_prepare_open,
             commands::knowledge::literature_reveal,
-            commands::knowledge::literature_storage_reconcile,
             commands::knowledge::knowledge_cards_list,
             commands::knowledge::knowledge_card_create,
-            commands::planning::calendar_events_list,
             commands::calendar_sync::calendar_accounts_list,
             commands::calendar_sync::calendar_collections_list,
             commands::calendar_sync::calendar_collections_refresh,
@@ -308,11 +290,8 @@ pub fn run() {
             commands::calendar_sync::calendar_account_auto_sync_set,
             commands::calendar_sync::calendar_account_todo_sync_set,
             commands::calendar_sync::calendar_qq_todo_toggle,
-            commands::calendar_sync::calendar_remote_event_create,
             commands::calendar_sync::calendar_remote_event_update,
             commands::calendar_sync::calendar_remote_event_delete,
-            commands::planning::calendar_event_create,
-            commands::planning::todos_list,
             commands::planning::todo_create,
             commands::planning::todo_toggle,
             commands::planning::todo_set_pinned,
@@ -326,8 +305,6 @@ pub fn run() {
             commands::workflow::daily_focus_get,
             commands::workflow::daily_focus_save,
             commands::workflow::project_choices,
-            commands::workflow::calendar_event_update,
-            commands::workflow::calendar_event_delete,
             commands::workflow::reminders_due,
             commands::workflow::notifications_mark_delivered,
             commands::workflow::notification_mark_read,
@@ -336,10 +313,8 @@ pub fn run() {
             commands::workflow::countdown_create,
             commands::workflow::countdown_update,
             commands::workflow::countdown_delete,
-            commands::workflow::literature_project_ids,
             commands::workflow::project_literature_list,
             commands::workflow::literature_project_unlink,
-            commands::workflow::literature_projects_set,
             commands::workflow::knowledge_card_update,
             commands::workflow::knowledge_card_delete,
             commands::workflow::data_export,
@@ -356,9 +331,7 @@ pub fn run() {
             commands::mail::mail_account_set_enabled,
             commands::mail::mail_account_delete,
             commands::mail::mail_folders_list,
-            commands::mail::mail_messages_list,
             commands::mail::mail_threads_list,
-            commands::mail::mail_message_get,
             commands::mail::mail_thread_get,
             commands::mail::mail_account_oauth_authorize,
             commands::mail::mail_account_sync,
@@ -389,9 +362,7 @@ pub fn run() {
             commands::pdf_reader::pdf_reading_state_get,
             commands::pdf_reader::pdf_reading_state_save,
             commands::pdf_reader::pdf_bookmarks_list,
-            commands::pdf_reader::pdf_bookmark_toggle,
             commands::pdf_reader::pdf_bookmark_set,
-            commands::pdf_reader::pdf_page_text_get,
             commands::pdf_reader::pdf_ocr_page_layer_get,
             commands::pdf_reader::pdf_annotations_list,
             commands::pdf_reader::pdf_annotation_save,
@@ -406,10 +377,7 @@ pub fn run() {
             commands::pdf_reader::pdf_text_search,
             commands::pdf_reader::pdf_auto_ocr_index,
             commands::pdf_reader::pdf_ocr_index,
-            commands::files::managed_files_list,
-            commands::files::managed_files_folder_list,
             commands::files::managed_files_folder_page,
-            commands::files::managed_file_get,
             commands::files::project_file_categories_list,
             commands::files::project_file_category_create,
             commands::files::project_file_category_rename,
@@ -428,15 +396,12 @@ pub fn run() {
             commands::files::managed_file_move,
             commands::files::managed_file_delete,
             commands::files::managed_file_absolute_path,
-            commands::files::managed_files_reconcile_project,
-            commands::files::project_storage_reconcile,
             commands::files::project_storage_root,
             commands::files::managed_file_prepare_open,
             commands::files::managed_files_sync,
             commands::files::file_versions_list,
             commands::files::file_version_restore,
             commands::files::archive_extract,
-            commands::files::archive_extract_zip,
             commands::files::open_external_path,
             commands::files::reveal_external_path,
         ])
@@ -507,7 +472,7 @@ fn run_file_watch_if_due(root: &std::path::Path, pool: &crate::db::DbPool) -> Re
     Ok(())
 }
 
-fn install_panic_logging(pool: db::DbPool) {
+fn install_panic_logging(state: AppState) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let message = info
@@ -521,6 +486,7 @@ fn install_panic_logging(pool: db::DbPool) {
             .location()
             .map(|value| format!("{}:{}:{}", value.file(), value.line(), value.column()))
             .unwrap_or_else(|| "unknown".to_string());
+        let pool = state.pool();
         services::diagnostics::record_log(
             &pool,
             "error",
@@ -543,8 +509,7 @@ fn run_mail_sync_if_due(state: &AppState, app: &tauri::AppHandle) -> Result<(), 
     use chrono::{DateTime, Duration as ChronoDuration};
     use rusqlite::OptionalExtension;
 
-    let root = state.data_root();
-    let pool = state.pool();
+    let (root, pool) = state.workspace_snapshot();
     let connection = pool.get().map_err(|error| error.to_string())?;
     let enabled: String = connection
         .query_row(

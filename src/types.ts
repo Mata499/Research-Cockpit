@@ -93,15 +93,6 @@ export interface ProjectStagesSaveInput {
   migrations: ProjectStageMigrationInput[];
 }
 
-export interface TaskUpdateInput {
-  id: string;
-  stageId: string;
-  title: string;
-  description: string;
-  importance: Importance;
-  weight: number;
-}
-
 export interface ExperimentItem {
   id: string;
   projectId: string;
@@ -112,17 +103,6 @@ export interface ExperimentItem {
   contentJson: string;
   contentText: string;
   createdAt: string;
-  updatedAt: string;
-}
-
-export interface PaperChapter {
-  id: string;
-  projectId: string;
-  title: string;
-  status: string;
-  outline: string;
-  body: string;
-  position: number;
   updatedAt: string;
 }
 
@@ -205,15 +185,6 @@ export interface CompetitionProject {
   updatedAt: string;
 }
 
-export interface CompetitionProjectCreateInput {
-  name: string;
-}
-
-export interface CompetitionProjectUpdateInput {
-  id: string;
-  name: string;
-}
-
 export interface CompetitionFileFolder {
   id: string;
   competitionId: string;
@@ -285,45 +256,6 @@ export interface FileVersion {
   createdAt: string;
 }
 
-export interface LiteratureAuthor {
-  name: string;
-  email: string;
-  affiliation: string;
-  isCorresponding: boolean;
-  marker: string;
-  confidence: number;
-  source: string;
-}
-
-export interface LiteratureItem {
-  id: string;
-  title: string;
-  firstAuthor: string;
-  authors: string[];
-  authorDetails: LiteratureAuthor[];
-  year: number | null;
-  journal: string;
-  doi: string;
-  abstractText: string;
-  keywords: string[];
-  documentType: "article" | "thesis" | "conference" | "preprint" | "other";
-  recognitionConfidence: number;
-  recognitionWarnings: string[];
-  recognitionMetadata: string;
-  readingStatus: "unread" | "reading" | "read";
-  tags: string[];
-  projectCount: number;
-  filePath: string | null;
-  note: string;
-  importedAt: string;
-  updatedAt: string;
-  folderId: string | null;
-  folderName: string | null;
-  lastReadPage: number;
-  totalPages: number;
-  readingProgress: number;
-}
-
 export interface ProjectLiteratureFile {
   id: string;
   title: string;
@@ -351,84 +283,6 @@ export interface LiteratureFolderOverview {
   folders: LiteratureFolder[];
   totalCount: number;
   uncategorizedCount: number;
-}
-
-export interface DetectedTextField {
-  value: string;
-  confidence: number;
-  source: string;
-  warning: string | null;
-  evidence?: string;
-}
-
-export interface DetectedListField {
-  value: string[];
-  confidence: number;
-  source: string;
-  warning: string | null;
-  evidence?: string;
-}
-
-export interface DetectedAuthorField {
-  value: LiteratureAuthor[];
-  confidence: number;
-  source: string;
-  warning: string | null;
-  evidence?: string;
-}
-
-export interface DetectedYearField {
-  value: number | null;
-  confidence: number;
-  source: string;
-  warning: string | null;
-  evidence?: string;
-}
-
-export interface PdfToolStatus {
-  pdftotextAvailable: boolean;
-  pdftoppmAvailable: boolean;
-  tesseractAvailable: boolean;
-  chineseOcrAvailable: boolean;
-  ocrReady: boolean;
-}
-
-export interface LiteratureOnlineVerification {
-  provider: "crossref";
-  mode: "doi" | "bibliographic";
-  status: "matched" | "no-match" | "conflict" | "unavailable" | "skipped";
-  matchScore: number;
-  checkedAt: string;
-  canonicalDoi: string;
-  canonicalTitle: string;
-  notes: string[];
-}
-
-export interface LiteratureDetection {
-  sourcePath: string;
-  fileName: string;
-  pageCount: number;
-  scanLikely: boolean;
-  overallConfidence: number;
-  title: DetectedTextField;
-  authors: DetectedListField;
-  authorDetails: DetectedAuthorField;
-  year: DetectedYearField;
-  journal: DetectedTextField;
-  doi: DetectedTextField;
-  abstractText: DetectedTextField;
-  keywords: DetectedListField;
-  documentType: DetectedTextField;
-  warnings: string[];
-  toolStatus: PdfToolStatus;
-  onlineVerification?: LiteratureOnlineVerification;
-}
-
-export interface LiteratureAnalysisResult {
-  sourcePath: string;
-  fileName: string;
-  detection: LiteratureDetection | null;
-  error: string | null;
 }
 
 export interface KnowledgeCard {
@@ -557,6 +411,17 @@ export type SearchEntityType =
   | "competition_file"
   | "mail_message"
   | "quick_capture";
+
+/** 定位助手返回：应用内位置 + 磁盘真实路径。 */
+export interface LocateResult {
+  found: boolean;
+  kind: string;
+  title: string;
+  whereParts: string[];
+  actionPath: string;
+  diskPath: string | null;
+  relativePath: string | null;
+}
 
 export interface SearchResult {
   entityType: SearchEntityType;
@@ -964,13 +829,6 @@ export interface PdfBookmark {
   createdAt: string;
 }
 
-export interface PdfPageText {
-  literatureId: string;
-  pageNumber: number;
-  content: string;
-  source: "none" | "text" | "ocr";
-}
-
 export interface PdfOcrWord {
   text: string;
   confidence: number;
@@ -982,15 +840,6 @@ export interface PdfOcrWord {
   paragraphNumber: number;
   lineNumber: number;
   wordNumber: number;
-}
-
-export interface PdfOcrPage {
-  literatureId: string;
-  pageNumber: number;
-  imageWidth: number;
-  imageHeight: number;
-  words: PdfOcrWord[];
-  cached: boolean;
 }
 
 export interface PdfOcrPageLayer {

@@ -480,23 +480,24 @@ function ocrSearchHighlightRects(
 
 function calculateScale(
   viewport: PageViewport,
-  reading: PdfReadingState,
+  fitMode: PdfReadingState["fitMode"],
+  zoom: number,
   containerWidth: number,
   containerHeight: number,
 ) {
   const usableWidth = Math.max(280, containerWidth - PAGE_MARGIN * 2);
   const usableHeight = Math.max(320, containerHeight - PAGE_MARGIN * 2);
-  if (reading.fitMode === "width") {
+  if (fitMode === "width") {
     return clamp(usableWidth / viewport.width, MIN_SCALE, MAX_SCALE);
   }
-  if (reading.fitMode === "page") {
+  if (fitMode === "page") {
     return clamp(
       Math.min(usableWidth / viewport.width, usableHeight / viewport.height),
       MIN_SCALE,
       MAX_SCALE,
     );
   }
-  return clamp(reading.zoom, MIN_SCALE, MAX_SCALE);
+  return clamp(zoom, MIN_SCALE, MAX_SCALE);
 }
 
 function buildOffsets(heights: number[]) {
@@ -524,7 +525,9 @@ function PdfEditorPage({
   pdfDocument,
   linkService,
   pageNumber,
-  reading,
+  fitMode,
+  zoom,
+  rotation,
   containerWidth,
   containerHeight,
   annotations,
@@ -543,7 +546,9 @@ function PdfEditorPage({
   pdfDocument: PDFDocumentProxy;
   linkService: SimpleLinkService;
   pageNumber: number;
-  reading: PdfReadingState;
+  fitMode: PdfReadingState["fitMode"];
+  zoom: number;
+  rotation: PdfReadingState["rotation"];
   containerWidth: number;
   containerHeight: number;
   annotations: PdfAnnotation[];
@@ -555,7 +560,6 @@ function PdfEditorPage({
   onSelectionContext: (selection: PdfEditorSelection) => void;
   onAnnotationContext: (action: PdfEditorAnnotationAction) => void;
   onExternalHighlightContext: (action: PdfEditorExternalHighlightAction) => void;
-  onZoomDelta?: (delta: number) => void;
   loadOcrPageLayer?: (pageNumber: number) => Promise<PdfOcrPageLayer | null>;
   ocrLayerRevision: number;
   onError: (message: string) => void;
@@ -592,9 +596,9 @@ function PdfEditorPage({
         return;
       }
       pageProxyRef.current = page;
-      const baseViewport = page.getViewport({ scale: 1, rotation: reading.rotation });
-      const scale = calculateScale(baseViewport, reading, containerWidth, containerHeight);
-      const nextViewport = page.getViewport({ scale, rotation: reading.rotation });
+      const baseViewport = page.getViewport({ scale: 1, rotation });
+      const scale = calculateScale(baseViewport, fitMode, zoom, containerWidth, containerHeight);
+      const nextViewport = page.getViewport({ scale, rotation });
       viewportRef.current = nextViewport;
       setViewport(nextViewport);
       onMetrics(pageNumber, { width: nextViewport.width, height: nextViewport.height });
@@ -770,9 +774,9 @@ function PdfEditorPage({
     onMetrics,
     pageNumber,
     pdfDocument,
-    reading.fitMode,
-    reading.rotation,
-    reading.zoom,
+    fitMode,
+    rotation,
+    zoom,
   ]);
 
   useEffect(() => {
@@ -800,9 +804,9 @@ function PdfEditorPage({
     return ocrLayer.words.map((word, index) => ({
       index,
       word,
-      ...ocrWordViewportRect(word, viewport, reading.rotation),
+      ...ocrWordViewportRect(word, viewport, rotation),
     }));
-  }, [ocrLayer, reading.rotation, viewport]);
+  }, [ocrLayer, rotation, viewport]);
 
   useEffect(() => {
     const textLayer = textLayerRef.current;
@@ -1215,6 +1219,11 @@ export const PdfEditorWorkspace = forwardRef<PdfEditorWorkspaceHandle, PdfEditor
     useEffect(() => {
       let disposed = false;
       restoredScrollRef.current = false;
+      lastReportedPageRef.current = null;
+      if (pageReportTimerRef.current !== null) {
+        window.clearTimeout(pageReportTimerRef.current);
+        pageReportTimerRef.current = null;
+      }
       onLoadingChange?.(true);
       setPdfDocument(null);
       setLinkService(null);
@@ -1274,9 +1283,28 @@ export const PdfEditorWorkspace = forwardRef<PdfEditorWorkspaceHandle, PdfEditor
       return naturalHeight;
     }, [containerSize.height, containerSize.width, firstPageRatio, reading.fitMode, reading.rotation, reading.zoom]);
 
+    const layoutSignatureRef = useRef("");
     useEffect(() => {
-      const current = pageHeightsRef.current;
       const count = Math.max(1, pdfDocument?.numPages ?? totalPages);
+      const signature = `${pdfDocument ? "doc" : "none"}:${reading.fitMode}:${reading.rotation}:${reading.zoom}:${estimatedPageHeight.toFixed(1)}`;
+      const layoutChanged = layoutSignatureRef.current !== signature;
+      layoutSignatureRef.current = signature;
+      if (layoutChanged) {
+        if (pdfDocument && restoredScrollRef.current) {
+          const existingAnchor = pendingAnchorRef.current;
+          if (!existingAnchor || performance.now() > existingAnchor.expiresAt) {
+            pendingAnchorRef.current = captureScrollAnchor();
+          } else {
+            existingAnchor.expiresAt = performance.now() + 900;
+          }
+        }
+        const next = new Array(count).fill(estimatedPageHeight);
+        pageHeightsRef.current = next;
+        setPageHeights(next);
+        return;
+      }
+      const current = pageHeightsRef.current;
+      if (current.length === count) return;
       const next = new Array(count).fill(estimatedPageHeight);
       for (let index = 0; index < Math.min(current.length, next.length); index += 1) {
         const previous = current[index];
@@ -1284,21 +1312,7 @@ export const PdfEditorWorkspace = forwardRef<PdfEditorWorkspaceHandle, PdfEditor
       }
       pageHeightsRef.current = next;
       setPageHeights(next);
-    }, [estimatedPageHeight, pdfDocument?.numPages, totalPages]);
-
-    useEffect(() => {
-      if (pdfDocument && restoredScrollRef.current) {
-        const existingAnchor = pendingAnchorRef.current;
-        if (!existingAnchor || performance.now() > existingAnchor.expiresAt) {
-          pendingAnchorRef.current = captureScrollAnchor();
-        } else {
-          existingAnchor.expiresAt = performance.now() + 900;
-        }
-      }
-      const next = pageHeightsRef.current.map(() => estimatedPageHeight);
-      pageHeightsRef.current = next;
-      setPageHeights(next);
-    }, [captureScrollAnchor, estimatedPageHeight, pdfDocument, reading.fitMode, reading.rotation, reading.zoom]);
+    }, [captureScrollAnchor, estimatedPageHeight, pdfDocument, reading.fitMode, reading.rotation, reading.zoom, totalPages]);
 
     const offsets = useMemo(() => buildOffsets(pageHeights), [pageHeights]);
 
@@ -1492,6 +1506,7 @@ export const PdfEditorWorkspace = forwardRef<PdfEditorWorkspaceHandle, PdfEditor
         context?.clearRect(0, 0, canvas.width, canvas.height);
         canvas.width = 0;
         canvas.height = 0;
+        page.cleanup();
       }
     }, [reading.rotation]);
 
@@ -1596,7 +1611,9 @@ export const PdfEditorWorkspace = forwardRef<PdfEditorWorkspaceHandle, PdfEditor
             pdfDocument={pdfDocument}
             linkService={linkService}
             pageNumber={pageNumber}
-            reading={reading}
+            fitMode={reading.fitMode}
+            zoom={reading.zoom}
+            rotation={reading.rotation}
             containerWidth={containerSize.width}
             containerHeight={containerSize.height}
             annotations={annotationsByPage.get(pageNumber) ?? EMPTY_ANNOTATIONS}

@@ -451,6 +451,12 @@ pub fn verify_backup(root: &Path, archive_path: &Path) -> Result<BackupVerificat
                 actual_size = actual_size
                     .checked_add(read as u64)
                     .ok_or_else(|| "备份文件大小溢出".to_string())?;
+                if actual_data_bytes
+                    .checked_add(actual_size)
+                    .map_or(true, |sum| sum > MAX_UNCOMPRESSED_BYTES)
+                {
+                    return Err("备份解压后的实际总大小超过安全限制".into());
+                }
                 digest.update(&buffer[..read]);
                 if let Some(output) = database_output.as_mut() {
                     output
@@ -604,13 +610,10 @@ pub fn prepare_restore(root: &Path, archive_path: &Path) -> Result<(), String> {
         if archive.len() > MAX_ARCHIVE_ENTRIES {
             return Err("备份文件包含的条目过多，已拒绝恢复".into());
         }
-        let mut total_size = 0_u64;
+        let mut actual_total = 0_u64;
         for index in 0..archive.len() {
-            let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
-            total_size = total_size
-                .checked_add(entry.size())
-                .ok_or_else(|| "备份文件大小溢出".to_string())?;
-            if total_size > MAX_UNCOMPRESSED_BYTES {
+            let entry = archive.by_index(index).map_err(|error| error.to_string())?;
+            if entry.size() > MAX_UNCOMPRESSED_BYTES {
                 return Err("备份解压后的总大小超过安全限制".into());
             }
             let Some(safe_relative) = entry.enclosed_name() else {
@@ -624,8 +627,17 @@ pub fn prepare_restore(root: &Path, archive_path: &Path) -> Result<(), String> {
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
                 }
+                let remaining = MAX_UNCOMPRESSED_BYTES.saturating_sub(actual_total);
                 let mut output = File::create(&target).map_err(|error| error.to_string())?;
-                std::io::copy(&mut entry, &mut output).map_err(|error| error.to_string())?;
+                let mut bounded = entry.take(remaining.saturating_add(1));
+                let copied =
+                    std::io::copy(&mut bounded, &mut output).map_err(|error| error.to_string())?;
+                if copied > remaining {
+                    return Err("备份解压后的实际总大小超过安全限制".into());
+                }
+                actual_total = actual_total
+                    .checked_add(copied)
+                    .ok_or_else(|| "备份文件大小溢出".to_string())?;
                 output.flush().map_err(|error| error.to_string())?;
                 output.sync_all().map_err(|error| error.to_string())?;
             }
@@ -764,7 +776,7 @@ pub fn run_automatic_backup_if_due(root: &Path, pool: &DbPool) -> Result<Option<
     Ok(Some(path))
 }
 
-pub fn configured_backup_directory(root: &Path, pool: &DbPool) -> Result<PathBuf, String> {
+fn configured_backup_directory(root: &Path, pool: &DbPool) -> Result<PathBuf, String> {
     let connection = pool.get().map_err(|error| error.to_string())?;
     let configured = setting(&connection, "backup_location", "")?;
     let path = if configured.trim().is_empty() {
@@ -787,15 +799,10 @@ pub fn validate_backup_directory(root: &Path, path: &Path) -> Result<(), String>
     if path == root {
         return Err("备份目录不能直接设置为数据根目录".into());
     }
-    for protected in [
-        "database",
-        "projects",
-        "knowledge",
-        "personal-files",
-        "competition-files",
-        "trash",
-        "cache",
-    ] {
+    for protected in ["database", "cache"]
+        .into_iter()
+        .chain(DATA_DIRECTORIES.iter().copied())
+    {
         let protected_path = root.join(protected);
         if storage::is_same_or_nested(&protected_path, path) {
             return Err(format!("备份目录不能位于数据目录的 {protected} 文件夹内"));
@@ -842,7 +849,7 @@ pub fn recover_interrupted_records(pool: &DbPool) -> Result<usize, String> {
 fn read_archive_manifest<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
 ) -> Result<BackupManifest, String> {
-    let mut entry = archive
+    let entry = archive
         .by_name("manifest.json")
         .map_err(|_| "备份中缺少 manifest.json".to_string())?;
     if entry.size() > MAX_MANIFEST_BYTES {
@@ -850,8 +857,12 @@ fn read_archive_manifest<R: Read + Seek>(
     }
     let mut content = String::new();
     entry
+        .take(MAX_MANIFEST_BYTES.saturating_add(1))
         .read_to_string(&mut content)
         .map_err(|error| format!("读取备份 manifest.json 失败：{error}"))?;
+    if content.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err("备份 manifest.json 实际大小超过安全限制".into());
+    }
     serde_json::from_str(&content).map_err(|error| format!("备份 manifest.json 无效：{error}"))
 }
 
@@ -894,12 +905,23 @@ fn restore_swap_directories(pending: &Path) -> Result<Vec<&'static str>, String>
         .into_iter()
         .collect::<HashSet<_>>();
     let mut directories = vec!["database"];
-    directories.extend(
-        DATA_DIRECTORIES
-            .iter()
-            .copied()
-            .filter(|directory| declared.contains(*directory)),
-    );
+    if manifest.format_version < 3 && declared.is_empty() {
+        // Legacy v1/v2 manifests did not list data_directories; restore non-mail
+        // data directories that are present in the extracted archive.
+        directories.extend(
+            DATA_DIRECTORIES
+                .iter()
+                .copied()
+                .filter(|directory| *directory != "mail" && pending.join(directory).exists()),
+        );
+    } else {
+        directories.extend(
+            DATA_DIRECTORIES
+                .iter()
+                .copied()
+                .filter(|directory| declared.contains(*directory)),
+        );
+    }
     Ok(directories)
 }
 
@@ -1246,8 +1268,11 @@ fn add_tree<W: Write + Seek>(
     let mut files = Vec::new();
     for entry in WalkDir::new(base).follow_links(false) {
         let entry = entry.map_err(|error| error.to_string())?;
-        if entry.file_type().is_symlink() {
-            return Err(format!("备份中不允许符号链接：{}", entry.path().display()));
+        if entry.file_type().is_symlink() || storage::is_link_like(entry.path()) {
+            return Err(format!(
+                "备份中不允许符号链接或目录联接：{}",
+                entry.path().display()
+            ));
         }
         if entry.file_type().is_file() {
             let relative = entry

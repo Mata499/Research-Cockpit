@@ -7,7 +7,7 @@ use std::{
 use uuid::Uuid;
 use walkdir::WalkDir;
 
-pub fn ensure_safe_relative(path: &Path) -> Result<(), String> {
+fn ensure_safe_relative(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() || path.is_absolute() {
         return Err("路径必须是数据目录内的相对路径".into());
     }
@@ -97,27 +97,63 @@ pub fn copy_file_atomic(source: &Path, target: &Path) -> Result<u64, String> {
 /// 返回 false、`is_dir()` 返回 true：只判断符号链接的话，联接会被当成普通目录递归
 /// 进去，把数据目录之外的内容整个复制进备份/迁移目标。
 #[cfg(windows)]
-fn is_link_like(path: &Path) -> bool {
+pub(crate) fn is_link_like_metadata(metadata: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
 
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-
-    fs::symlink_metadata(path)
-        .map(|metadata| {
-            metadata.file_type().is_symlink()
-                || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        })
-        .unwrap_or(false)
+    metadata.file_type().is_symlink()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 #[cfg(not(windows))]
-fn is_link_like(path: &Path) -> bool {
+pub(crate) fn is_link_like_metadata(metadata: &fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
+}
+
+pub(crate) fn is_link_like(path: &Path) -> bool {
     fs::symlink_metadata(path)
-        .map(|metadata| metadata.file_type().is_symlink())
+        .map(|metadata| is_link_like_metadata(&metadata))
         .unwrap_or(false)
 }
 
+/// On case-insensitive filesystems (Windows NTFS), renaming `paper.pdf` to
+/// `Paper.pdf` in the same directory causes `target.exists()` to refer to
+/// `source` itself rather than a distinct conflicting file.
+pub fn is_case_only_rename(source: &Path, target: &Path) -> bool {
+    if source == target {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        if source.parent() != target.parent() {
+            return false;
+        }
+        match (
+            source.file_name().and_then(|v| v.to_str()),
+            target.file_name().and_then(|v| v.to_str()),
+        ) {
+            (Some(src), Some(dst)) => src != dst && src.to_lowercase() == dst.to_lowercase(),
+            _ => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (source, target);
+        false
+    }
+}
+
+pub fn target_conflicts(source: &Path, target: &Path) -> bool {
+    target.exists() && !is_case_only_rename(source, target)
+}
+
 pub fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
+    if is_link_like(source) {
+        return Err(format!(
+            "不允许复制符号链接、目录联接或其他重解析点：{}",
+            source.display()
+        ));
+    }
     if !source.exists() {
         return Ok(());
     }
@@ -125,12 +161,9 @@ pub fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
         return Err(format!("源目录无效：{}", source.display()));
     }
     fs::create_dir_all(target).map_err(|error| error.to_string())?;
-    // filter_entry 在"决定是否进入子目录"之前生效，因此重解析点不仅会被拒绝，
-    // 也不会被遍历进去。
-    let walker = WalkDir::new(source)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|entry| entry.depth() == 0 || !is_link_like(entry.path()));
+    // 先让迭代器产出重解析点，再立即报错，避免 filter_entry 静默跳过联接点，
+    // 同时 follow_links(false) 确保不会进入联接点指向的目录。
+    let walker = WalkDir::new(source).follow_links(false).into_iter();
     for entry in walker {
         let entry = entry.map_err(|error| error.to_string())?;
         if entry.depth() == 0 {
@@ -165,13 +198,28 @@ pub fn move_path_atomic(source: &Path, target: &Path) -> Result<AtomicMoveResult
     if !source.exists() {
         return Err(format!("源路径不存在：{}", source.display()));
     }
-    if target.exists() {
+    if target_conflicts(source, target) {
         return Err(format!("目标路径已存在：{}", target.display()));
     }
     let parent = target
         .parent()
         .ok_or_else(|| "目标路径缺少父目录".to_string())?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    if is_case_only_rename(source, target) {
+        let file_name = target
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("item");
+        let temporary = parent.join(format!(".{file_name}.case-{}", Uuid::new_v4()));
+        fs::rename(source, &temporary).map_err(|error| format!("重命名路径失败：{error}"))?;
+        if let Err(error) = fs::rename(&temporary, target) {
+            let _ = fs::rename(&temporary, source);
+            return Err(format!("重命名路径失败：{error}"));
+        }
+        return Ok(AtomicMoveResult {
+            source_retained: false,
+        });
+    }
     if fs::rename(source, target).is_ok() {
         return Ok(AtomicMoveResult {
             source_retained: false,
@@ -228,11 +276,27 @@ pub fn move_path(source: &Path, target: &Path) -> Result<(), String> {
     if !source.exists() {
         return Ok(());
     }
-    if target.exists() {
+    if target_conflicts(source, target) {
         return Err(format!("目标路径已存在：{}", target.display()));
     }
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    if is_case_only_rename(source, target) {
+        let parent = target
+            .parent()
+            .ok_or_else(|| "目标路径缺少父目录".to_string())?;
+        let file_name = target
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("item");
+        let temporary = parent.join(format!(".{file_name}.case-{}", Uuid::new_v4()));
+        fs::rename(source, &temporary).map_err(|error| format!("重命名路径失败：{error}"))?;
+        if let Err(error) = fs::rename(&temporary, target) {
+            let _ = fs::rename(&temporary, source);
+            return Err(format!("重命名路径失败：{error}"));
+        }
+        return Ok(());
     }
     match fs::rename(source, target) {
         Ok(()) => Ok(()),
@@ -453,6 +517,101 @@ mod tests {
     }
 
     #[test]
+    fn copies_regular_directory_contents() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let source = directory.path().join("source");
+        let target = directory.path().join("target");
+        fs::create_dir_all(source.join("nested")).expect("create source");
+        fs::write(source.join("nested/data.txt"), b"research-data").expect("write source");
+
+        copy_tree(&source, &target).expect("copy directory");
+        assert_eq!(
+            fs::read(target.join("nested/data.txt")).unwrap(),
+            b"research-data"
+        );
+        assert!(source.join("nested/data.txt").is_file());
+    }
+
+    #[cfg(any(unix, windows))]
+    fn link_directory(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).expect("create directory symlink");
+        #[cfg(windows)]
+        {
+            // Junctions work without Developer Mode or elevated privileges.
+            let result = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .expect("create junction process");
+            assert!(result.status.success(), "create junction: {result:?}");
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn copy_tree_rejects_linked_source_root() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let outside = directory.path().join("outside");
+        let source = directory.path().join("source-link");
+        let target = directory.path().join("target");
+        fs::create_dir(&outside).expect("create outside directory");
+        fs::write(outside.join("private.txt"), b"outside-data").expect("write outside data");
+        link_directory(&outside, &source);
+
+        assert!(
+            copy_tree(&source, &target).is_err(),
+            "linked source must fail"
+        );
+        assert!(!target.exists(), "reject before creating target");
+        assert_eq!(
+            fs::read(outside.join("private.txt")).unwrap(),
+            b"outside-data"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_tree_rejects_dangling_source_link() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let source = directory.path().join("missing-source");
+        let target = directory.path().join("target");
+        std::os::unix::fs::symlink(directory.path().join("missing-target"), &source)
+            .expect("create dangling symlink");
+
+        assert!(
+            copy_tree(&source, &target).is_err(),
+            "dangling links must fail"
+        );
+        assert!(!target.exists(), "reject before creating target");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn copy_tree_reports_nested_links_instead_of_silently_omitting_them() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let outside = directory.path().join("outside");
+        let source = directory.path().join("source");
+        let target = directory.path().join("target");
+        fs::create_dir(&outside).expect("create outside directory");
+        fs::create_dir(&source).expect("create source directory");
+        fs::write(outside.join("private.txt"), b"outside-data").expect("write outside data");
+        link_directory(&outside, &source.join("linked"));
+
+        assert!(
+            copy_tree(&source, &target).is_err(),
+            "omitted links must not report success"
+        );
+        assert!(!target.join("linked/private.txt").exists());
+        assert_eq!(
+            fs::read(outside.join("private.txt")).unwrap(),
+            b"outside-data"
+        );
+        assert!(source.join("linked").exists(), "source must remain intact");
+    }
+
+    #[test]
     fn recovers_atomic_json_from_backup_file() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let target = directory.path().join("state.json");
@@ -462,5 +621,17 @@ mod tests {
         assert_eq!(value["value"], 42);
         assert!(target.exists());
         assert!(!backup.exists());
+    }
+
+    #[test]
+    fn moves_case_only_rename_without_conflict() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let source = directory.path().join("paper.pdf");
+        let target = directory.path().join("Paper.pdf");
+        fs::write(&source, b"content").expect("write source");
+        assert!(!target_conflicts(&source, &target));
+        move_path_atomic(&source, &target).expect("case-only rename");
+        assert!(target.exists());
+        assert_eq!(fs::read(&target).expect("read renamed"), b"content");
     }
 }

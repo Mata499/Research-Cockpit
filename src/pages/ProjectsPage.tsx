@@ -65,6 +65,7 @@ export function ProjectsPage() {
   const [form, setForm] = useState<ProjectForm>(initialForm);
   const [stages, setStages] = useState<StageDraft[]>(defaultStages);
   const [saving, setSaving] = useState(false);
+  const [createError, setCreateError] = useState("");
   const loadRequestRef = useRef(0);
   const mountedRef = useRef(true);
 
@@ -120,12 +121,13 @@ export function ProjectsPage() {
     setStep(1);
     setForm(initialForm);
     setStages(defaultStages());
+    setCreateError("");
   };
 
   const create = async () => {
     const namedStages = stages.filter((stage) => stage.name.trim().length > 0);
     if (!namedStages.length) {
-      setError("请至少保留一个项目阶段。");
+      setCreateError("请至少保留一个项目阶段。");
       return;
     }
     const validStages = namedStages.map((stage, position) => ({
@@ -134,12 +136,12 @@ export function ProjectsPage() {
       position,
     }));
     if (validStages.some((stage) => !Number.isFinite(stage.weight) || stage.weight < 0.1)) {
-      setError("阶段权重必须是大于或等于 0.1 的数字。");
+      setCreateError("阶段权重必须是大于或等于 0.1 的数字。");
       return;
     }
 
     setSaving(true);
-    setError("");
+    setCreateError("");
     try {
       await command("project_create", {
         input: {
@@ -158,7 +160,7 @@ export function ProjectsPage() {
       await load();
     } catch (cause) {
       if (mountedRef.current) {
-        setError(cause instanceof Error ? cause.message : String(cause));
+        setCreateError(cause instanceof Error ? cause.message : String(cause));
       }
     } finally {
       if (mountedRef.current) setSaving(false);
@@ -252,11 +254,13 @@ export function ProjectsPage() {
               </Link>
             ))}
           </div>
-          <div className="pagination">
-            <button className="button button--secondary" disabled={page === 0} onClick={() => setPage((value) => value - 1)}>上一页</button>
-            <span>{page + 1} / {Math.max(1, Math.ceil(data.total / 24))}</span>
-            <button className="button button--secondary" disabled={(page + 1) * 24 >= data.total} onClick={() => setPage((value) => value + 1)}>下一页</button>
-          </div>
+          {data.total > 24 ? (
+            <div className="pagination">
+              <button className="button button--secondary" disabled={page === 0} onClick={() => setPage((value) => value - 1)}>上一页</button>
+              <span>{page + 1} / {Math.max(1, Math.ceil(data.total / 24))}</span>
+              <button className="button button--secondary" disabled={(page + 1) * 24 >= data.total} onClick={() => setPage((value) => value + 1)}>下一页</button>
+            </div>
+          ) : null}
         </>
       )}
       </div>
@@ -278,6 +282,7 @@ export function ProjectsPage() {
           </div>
         )}
       >
+        {createError ? <ErrorNotice message={createError} /> : null}
         {step === 1 ? (
           <div className="form-grid">
             <label className="field field--full">

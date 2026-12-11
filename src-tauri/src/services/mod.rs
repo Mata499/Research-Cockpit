@@ -13,7 +13,6 @@ pub mod imap_sync;
 pub mod import_operation;
 pub mod import_tree;
 pub mod independent_file_history;
-pub mod literature_crossref;
 pub mod mail_action_worker;
 pub mod mail_mime;
 pub mod mail_sync;

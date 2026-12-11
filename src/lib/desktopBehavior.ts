@@ -1,8 +1,13 @@
 export type EditableTarget = HTMLInputElement | HTMLTextAreaElement | HTMLElement;
 export type EditableAction = "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll";
-export type DesktopShortcutAction = "block" | "save" | null;
+export type DesktopShortcutAction = "block" | "save" | "find" | null;
 
-const TEXT_INPUT_TYPES = new Set(["text", "search", "tel", "url", "password"]);
+const TEXT_INPUT_TYPES = new Set(["text", "search", "tel", "url", "password", "email"]);
+
+function supportsSelectionRange(target: HTMLInputElement | HTMLTextAreaElement): boolean {
+  if (target instanceof HTMLTextAreaElement) return true;
+  return target.type.toLowerCase() !== "email";
+}
 
 function eventElement(target: EventTarget | null): Element | null {
   if (target instanceof Element) return target;
@@ -36,6 +41,10 @@ export function isEditableWritable(target: EditableTarget): boolean {
 export function editableSelectionText(target: EditableTarget): string {
   if (isTextControl(target)) {
     if (target instanceof HTMLInputElement && target.type.toLowerCase() === "password") return "";
+    if (!supportsSelectionRange(target)) {
+      const selection = window.getSelection();
+      return selection && !selection.isCollapsed ? selection.toString() : "";
+    }
     const start = target.selectionStart ?? 0;
     const end = target.selectionEnd ?? start;
     return start < end ? target.value.slice(start, end) : "";
@@ -49,7 +58,11 @@ export function editableSelectionText(target: EditableTarget): string {
 export function selectAllEditable(target: EditableTarget): void {
   target.focus();
   if (isTextControl(target)) {
-    target.setSelectionRange(0, target.value.length);
+    if (supportsSelectionRange(target)) {
+      target.setSelectionRange(0, target.value.length);
+    } else {
+      target.select();
+    }
     return;
   }
 
@@ -75,6 +88,15 @@ export function replaceEditableSelection(target: EditableTarget, text: string, i
   target.focus();
 
   if (isTextControl(target)) {
+    if (!supportsSelectionRange(target)) {
+      if (execCommandSafely("insertText", text)) return true;
+      setNativeControlValue(target, text);
+      const inputEvent = typeof InputEvent === "function"
+        ? new InputEvent("input", { bubbles: true, inputType, data: text })
+        : new Event("input", { bubbles: true });
+      target.dispatchEvent(inputEvent);
+      return true;
+    }
     const start = target.selectionStart ?? target.value.length;
     const end = target.selectionEnd ?? start;
     const nextValue = `${target.value.slice(0, start)}${text}${target.value.slice(end)}`;
@@ -112,7 +134,8 @@ export function getDesktopShortcutAction(event: Pick<KeyboardEvent, "key" | "ctr
   if (!commandKey) return null;
 
   if (key === "s") return "save";
-  if (key === "r" || key === "u" || key === "l" || key === "p" || key === "o" || key === "f") return "block";
+  if (key === "f") return "find";
+  if (key === "r" || key === "u" || key === "l" || key === "p" || key === "o") return "block";
   if (key === "+" || key === "=" || key === "-" || key === "0") return "block";
   if (event.shiftKey && (key === "i" || key === "j" || key === "c" || key === "delete")) return "block";
   return null;

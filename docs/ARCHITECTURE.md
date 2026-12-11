@@ -1,7 +1,7 @@
 # G Research Cockpit v1.1 当前技术架构
 
-> 技术栈固定：Tauri 2 + React 19 + TypeScript + Rust + SQLite  
-> 当前数据库迁移：038  
+> 技术栈固定：Tauri 2 + React 19 + TypeScript + Rust + SQLite
+> 当前数据库迁移：001–040
 > 架构目标：本地优先、文件数据安全、桌面交互、可恢复操作
 
 ---
@@ -91,7 +91,7 @@ Command 层负责：
 当前 migration：
 
 ```text
-001 ... 038
+001 ... 040
 ```
 
 关键领域包括：

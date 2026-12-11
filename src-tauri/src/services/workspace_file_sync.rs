@@ -330,7 +330,7 @@ fn discover_personal_entries(root: &Path, pool: &DbPool) -> Result<WorkspaceSync
                 continue;
             }
         };
-        if entry.file_type().is_symlink() {
+        if entry.file_type().is_symlink() || storage::is_link_like(entry.path()) {
             report.skipped_entries += 1;
             continue;
         }
@@ -626,7 +626,7 @@ fn discover_competition_entries(
                 continue;
             }
         };
-        if entry.file_type().is_symlink() {
+        if entry.file_type().is_symlink() || storage::is_link_like(entry.path()) {
             report.skipped_entries += 1;
             continue;
         }
@@ -750,7 +750,10 @@ fn discover_competition_entries(
                 continue;
             }
         };
-        if entry.file_type().is_symlink() || !entry.file_type().is_file() {
+        if entry.file_type().is_symlink()
+            || storage::is_link_like(entry.path())
+            || !entry.file_type().is_file()
+        {
             report.skipped_entries += 1;
             continue;
         }

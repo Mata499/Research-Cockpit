@@ -49,7 +49,7 @@ pub fn validate_component(raw: &str, kind: &str) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-pub fn project_category_storage_name(
+fn project_category_storage_name(
     connection: &Connection,
     project_id: &str,
     category: &str,
@@ -120,7 +120,7 @@ pub fn ensure_project_layout(root: &Path, storage_name: &str) -> Result<PathBuf,
     Ok(project_root)
 }
 
-pub fn literature_root(root: &Path) -> PathBuf {
+fn literature_root(root: &Path) -> PathBuf {
     root.join("knowledge").join("literature")
 }
 
@@ -149,17 +149,6 @@ pub fn project_storage_name_from_db(
         project_storage_name(&name, project_id)
     } else {
         validate_component(&stored, "项目目录名称")
-    }
-}
-
-pub fn folder_parent_path(
-    connection: &Connection,
-    root: &Path,
-    parent_id: Option<&str>,
-) -> Result<PathBuf, String> {
-    match parent_id {
-        Some(parent_id) => folder_path(connection, root, Some(parent_id)),
-        None => Ok(literature_root(root)),
     }
 }
 
@@ -335,22 +324,6 @@ mod tests {
             project_storage_name("阻燃传感器", "07922034-0151-4338-aa4a-b31d7f097e76").unwrap();
         assert_eq!(name, "阻燃传感器 [07922034]");
     }
-    #[test]
-    fn root_literature_folder_is_created_beside_uncategorized() {
-        let temporary = tempfile::tempdir().expect("create temporary directory");
-        let connection = Connection::open_in_memory().expect("open in-memory database");
-        connection
-            .execute_batch(
-                "CREATE TABLE literature_folders(                   id TEXT PRIMARY KEY,                   name TEXT NOT NULL,                   parent_id TEXT,                   storage_name TEXT NOT NULL DEFAULT ''                 );",
-            )
-            .expect("create folder table");
-
-        let parent = folder_parent_path(&connection, temporary.path(), None)
-            .expect("resolve root folder parent");
-        assert_eq!(parent, literature_root(temporary.path()));
-        assert_ne!(parent, literature_uncategorized_dir(temporary.path()));
-    }
-
     #[test]
     fn uncategorized_literature_still_uses_uncategorized_directory() {
         let temporary = tempfile::tempdir().expect("create temporary directory");

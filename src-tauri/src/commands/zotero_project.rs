@@ -69,6 +69,35 @@ fn is_referencable(item: &Value) -> bool {
 }
 
 #[tauri::command]
+pub fn zotero_all_linked_item_keys(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let (_, pool) = state.workspace_snapshot();
+    let db = pool.get().map_err(|e| e.to_string())?;
+    let library_id: Option<String> = db
+        .query_row(
+            "SELECT library_id FROM zotero_library_identity WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .filter(|id: &String| !id.is_empty());
+    let Some(library_id) = library_id else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = db
+        .prepare(
+            "SELECT DISTINCT z.item_key FROM project_zotero_items z JOIN projects p ON p.id=z.project_id WHERE z.library_id=?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let results = stmt
+        .query_map(params![library_id], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    results
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn zotero_projects_list(state: State<'_, AppState>) -> Result<Vec<ZoteroProject>, String> {
     let pool = state.pool();
     let db = pool.get().map_err(|e| e.to_string())?;
@@ -131,6 +160,19 @@ pub fn zotero_project_items(
         .iter()
         .filter_map(|item| item.get("key").and_then(Value::as_str).map(|k| (k, item)))
         .collect();
+    let mut pdf_by_parent: HashMap<&str, &str> = HashMap::new();
+    for value in &items {
+        if value.get("itemType").and_then(Value::as_str) == Some("attachment")
+            && value.get("contentType").and_then(Value::as_str) == Some("application/pdf")
+        {
+            if let (Some(parent), Some(key)) = (
+                value.get("parentKey").and_then(Value::as_str),
+                value.get("key").and_then(Value::as_str),
+            ) {
+                pdf_by_parent.entry(parent).or_insert(key);
+            }
+        }
+    }
     let mut stmt = db.prepare("SELECT item_key FROM project_zotero_items WHERE library_id=?1 AND project_id=?2 ORDER BY linked_at DESC, item_key")
         .map_err(|e| e.to_string())?;
     let keys = stmt
@@ -174,16 +216,7 @@ pub fn zotero_project_items(
                         .collect()
                 })
                 .unwrap_or_default();
-            let pdf_key = items
-                .iter()
-                .find(|v| {
-                    v.get("parentKey").and_then(Value::as_str) == Some(key.as_str())
-                        && v.get("itemType").and_then(Value::as_str) == Some("attachment")
-                        && v.get("contentType").and_then(Value::as_str) == Some("application/pdf")
-                })
-                .and_then(|v| v.get("key"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let pdf_key = pdf_by_parent.get(key.as_str()).map(|v| (*v).to_owned());
             ProjectZoteroItem {
                 key,
                 title,

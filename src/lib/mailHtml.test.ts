@@ -22,11 +22,11 @@ describe("mail HTML remote-image privacy", () => {
     expect(output).toContain("img-src data: https: http:;");
   });
 
-  it("adds only the nonce-scoped resize bridge when a frame token is supplied", () => {
-    const output = mailHtmlDocument("<p>Hello</p>", "light", false, "frame_token-1");
-    expect(output).toContain("script-src 'nonce-frame_token-1'");
-    expect(output).toContain('nonce="frame_token-1"');
-    expect(output).toContain('type:"grc-mail-frame-height"');
+  it("keeps strict script-free CSP and hidden overflow for parent measurement", () => {
+    const output = mailHtmlDocument("<p>Hello</p>", "light", false);
+    expect(output).not.toContain("<script");
+    expect(output).not.toContain("script-src");
+    expect(output).toContain("default-src 'none'");
     expect(output).toContain("overflow:hidden");
   });
 });

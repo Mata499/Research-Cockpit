@@ -53,7 +53,7 @@ fn measure_path(path: &Path) -> DiskUsage {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return DiskUsage::default();
     };
-    if metadata.file_type().is_symlink() {
+    if metadata.file_type().is_symlink() || crate::services::storage::is_link_like(path) {
         return DiskUsage::default();
     }
     if metadata.is_file() {
@@ -687,7 +687,7 @@ fn cleanup_known_temp_files() -> Result<DiskUsage, String> {
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
-        if !(name.starts_with("g-research-cockpit-") || name.starts_with("grc-")) {
+        if !name.starts_with("g-research-cockpit-") {
             continue;
         }
         let old_enough = metadata

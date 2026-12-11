@@ -138,8 +138,11 @@ fn persist_structural_action(
     ) {
         return Err("不支持的后台邮件操作".into());
     }
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    let existing = connection
+    let mut connection = pool.get().map_err(|error| error.to_string())?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| error.to_string())?;
+    let existing = transaction
         .query_row(
             "SELECT id,status,action_type,destination_special_use FROM mail_action_queue WHERE message_id=?1",
             params![&request.message_id],
@@ -163,7 +166,7 @@ fn persist_structural_action(
             }
             return Err("该邮件已有后台移动/删除操作，请等待当前操作完成".into());
         }
-        connection
+        transaction
             .execute(
                 r#"
 UPDATE mail_action_queue SET
@@ -194,11 +197,12 @@ WHERE id=?1
                 ],
             )
             .map_err(|error| error.to_string())?;
+        transaction.commit().map_err(|error| error.to_string())?;
         return Ok(id);
     }
 
     let id = Uuid::new_v4().to_string();
-    connection
+    transaction
         .execute(
             r#"
 INSERT INTO mail_action_queue(
@@ -220,6 +224,7 @@ INSERT INTO mail_action_queue(
             ],
         )
         .map_err(|error| error.to_string())?;
+    transaction.commit().map_err(|error| error.to_string())?;
     Ok(id)
 }
 
@@ -247,8 +252,10 @@ impl MailActionWorker {
     }
 }
 
+const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
 fn account_worker_loop(account_id: String, receiver: Receiver<DbPool>) {
-    while let Ok(mut pool) = receiver.recv() {
+    while let Ok(mut pool) = receiver.recv_timeout(WORKER_IDLE_TIMEOUT) {
         // Collapse rapid actions for one account. Read/star changes retain only
         // the latest desired state in mail_messages, while structural actions
         // are persisted in mail_action_queue before this worker is awakened.
@@ -258,6 +265,9 @@ fn account_worker_loop(account_id: String, receiver: Receiver<DbPool>) {
 
         flush_flags_with_retry(&pool, &account_id);
         flush_structural_with_retry(&pool, &account_id);
+    }
+    if let Some(worker) = WORKER.get() {
+        worker.accounts.lock().remove(&account_id);
     }
 }
 
@@ -322,21 +332,12 @@ WHERE id=?1 AND enabled=1
 }
 
 fn account_secret(account: &AccountRuntime) -> Result<String, String> {
-    let stored = credential_store::read(&account.credential_target)?
+    if account.auth_type == "oauth2" {
+        return oauth::access_token_for_credential(&account.credential_target, &account.username);
+    }
+    credential_store::read(&account.credential_target)?
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| "邮箱凭据不可用，请重新保存账号凭据".to_string())?;
-    if account.auth_type != "oauth2" {
-        return Ok(stored);
-    }
-    let (secret, refreshed) = oauth::access_token(&stored)?;
-    if let Some(refreshed_json) = refreshed {
-        credential_store::write(
-            &account.credential_target,
-            &account.username,
-            &refreshed_json,
-        )?;
-    }
-    Ok(secret)
+        .ok_or_else(|| "邮箱凭据不可用，请重新保存账号凭据".to_string())
 }
 
 fn pending_structural_actions(
@@ -378,39 +379,44 @@ LIMIT 100
 }
 
 fn flush_structural_actions(pool: &DbPool, account_id: &str) -> Result<(), String> {
-    let actions = pending_structural_actions(pool, account_id)?;
-    if actions.is_empty() {
-        return Ok(());
-    }
-
-    let account = account_runtime(pool, account_id)?;
-    let secret = account_secret(&account)?;
-    for action in actions {
-        if action.status == "remote_done" {
-            finalize_local_action_with_retry(pool, &action)?;
-            continue;
-        }
-        if action.retry_count >= RETRY_DELAYS.len() as i64 {
-            mark_action_failed(pool, &action.id, "邮件服务器操作已达到自动重试上限")?;
-            continue;
+    loop {
+        let actions = pending_structural_actions(pool, account_id)?;
+        if actions.is_empty() {
+            return Ok(());
         }
 
-        mark_action_running(pool, &action.id)?;
-        match execute_remote_action(&account, &secret, &action) {
-            Ok(()) => {
-                mark_action_remote_done(pool, &action.id)?;
+        let account = account_runtime(pool, account_id)?;
+        let secret = account_secret(&account)?;
+        let batch_len = actions.len();
+        for action in actions {
+            if action.status == "remote_done" {
                 finalize_local_action_with_retry(pool, &action)?;
+                continue;
             }
-            Err(error) => {
-                if mail_sync::is_retryable_sync_error(&error) {
-                    mark_action_retry(pool, &action.id, &error)?;
-                    return Err(error);
+            if action.retry_count >= RETRY_DELAYS.len() as i64 {
+                mark_action_failed(pool, &action.id, "邮件服务器操作已达到自动重试上限")?;
+                continue;
+            }
+
+            mark_action_running(pool, &action.id)?;
+            match execute_remote_action(&account, &secret, &action) {
+                Ok(()) => {
+                    mark_action_remote_done(pool, &action.id)?;
+                    finalize_local_action_with_retry(pool, &action)?;
                 }
-                mark_action_failed(pool, &action.id, &error)?;
+                Err(error) => {
+                    if mail_sync::is_retryable_sync_error(&error) {
+                        mark_action_retry(pool, &action.id, &error)?;
+                        return Err(error);
+                    }
+                    mark_action_failed(pool, &action.id, &error)?;
+                }
             }
         }
+        if batch_len < 100 {
+            return Ok(());
+        }
     }
-    Ok(())
 }
 
 fn execute_remote_action(

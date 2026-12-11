@@ -137,7 +137,7 @@ fn repair_rows(connection: &Connection, rows: Vec<ThreadRepairRow>) -> Result<us
     Ok(changed)
 }
 
-pub fn repair_existing_thread_keys(connection: &Connection) -> Result<usize, String> {
+fn repair_existing_thread_keys(connection: &Connection) -> Result<usize, String> {
     let rows = {
         let mut statement = connection
             .prepare(

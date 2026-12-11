@@ -23,6 +23,7 @@ import { InlineAutosaveField } from "../components/InlineAutosaveField";
 import { TextEditor, plainTextExcerpt } from "../components/TextEditor";
 import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
+import { quickCaptureCategories } from "../components/QuickCaptureDrawer";
 import { TransientNotice } from "../components/TransientNotice";
 import { command } from "../lib/backend";
 import { confirmDelete, requestConfirm } from "../lib/confirm";
@@ -32,11 +33,7 @@ import type { CursorPage, Importance, ProjectDetail, ProjectSummary, QuickCaptur
 
 const categories = [
   ["all", "全部分类"],
-  ["inspiration", "临时灵感"],
-  ["advisor", "导师交办"],
-  ["literature", "待读文献"],
-  ["experiment", "实验想法"],
-  ["code", "代码问题"],
+  ...quickCaptureCategories,
 ] as const;
 
 type StatusFilter = "pending" | "processed" | "all";
@@ -89,11 +86,14 @@ export function QuickCapturesPage() {
   // Read search params via ref so selectCapture() does not rebuild load()
   // and trigger a full list reload on every click.
   const searchParamsRef = useRef(searchParams);
+  const loadRequestRef = useRef(0);
+  const conversionRequestRef = useRef(0);
   useEffect(() => {
     searchParamsRef.current = searchParams;
   }, [searchParams]);
 
   const load = useCallback(async () => {
+    const requestId = ++loadRequestRef.current;
     setLoading(true);
     setError("");
     try {
@@ -106,6 +106,7 @@ export function QuickCapturesPage() {
           limit: 500,
         },
       });
+      if (requestId !== loadRequestRef.current) return;
       setItems(page.items);
       setTotal(page.total);
       setSelectedId((current) => {
@@ -115,9 +116,11 @@ export function QuickCapturesPage() {
         return page.items[0]?.id ?? "";
       });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (requestId === loadRequestRef.current) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestRef.current) setLoading(false);
     }
   }, [category, query, status]);
 
@@ -171,7 +174,11 @@ export function QuickCapturesPage() {
   };
 
   const saveEdit = async () => {
-    await saveQuickCapture(draft.content, draft.category, true);
+    try {
+      await saveQuickCapture(draft.content, draft.category, true);
+    } catch {
+      // Error state is already recorded inside saveQuickCapture.
+    }
   };
 
   const setProcessed = async (processed: boolean) => {
@@ -205,12 +212,17 @@ export function QuickCapturesPage() {
   };
 
   const loadConversionProject = async (projectId: string) => {
+    const requestId = ++conversionRequestRef.current;
     setConversionDraft((current) => ({ ...current, projectId, stageId: "" }));
     setConversionProject(null);
-    if (!projectId) return;
+    if (!projectId) {
+      setConversionLoading(false);
+      return;
+    }
     setConversionLoading(true);
     try {
       const detail = await command<ProjectDetail>("project_get", { id: projectId });
+      if (requestId !== conversionRequestRef.current) return;
       setConversionProject(detail);
       setConversionDraft((current) => ({
         ...current,
@@ -220,14 +232,17 @@ export function QuickCapturesPage() {
           : detail.stages[0]?.id ?? "",
       }));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (requestId === conversionRequestRef.current) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setConversionLoading(false);
+      if (requestId === conversionRequestRef.current) setConversionLoading(false);
     }
   };
 
   const openConversion = async (target: ConversionTarget) => {
     if (!selected) return;
+    const requestId = ++conversionRequestRef.current;
     setConversionTarget(target);
     setConversionDraft({ ...initialConversionDraft, title: captureTitle(selected.content) });
     setConversionProject(null);
@@ -246,9 +261,11 @@ export function QuickCapturesPage() {
           endBefore: null,
         },
       });
+      if (requestId !== conversionRequestRef.current) return;
       setConversionProjects(page.items);
       if (target !== "knowledge_card" && page.items[0]) {
         const detail = await command<ProjectDetail>("project_get", { id: page.items[0].id });
+        if (requestId !== conversionRequestRef.current) return;
         setConversionProject(detail);
         setConversionDraft((current) => ({
           ...current,
@@ -257,14 +274,17 @@ export function QuickCapturesPage() {
         }));
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (requestId === conversionRequestRef.current) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setConversionLoading(false);
+      if (requestId === conversionRequestRef.current) setConversionLoading(false);
     }
   };
 
   const closeConversion = () => {
     if (conversionSaving) return;
+    conversionRequestRef.current += 1;
     setConversionTarget(null);
     setConversionProject(null);
     setConversionDraft(initialConversionDraft);
@@ -338,13 +358,26 @@ export function QuickCapturesPage() {
 
   const copyContent = async () => {
     if (!selected) return;
-    await navigator.clipboard.writeText(selected.content);
-    setNotice("内容已复制");
+    try {
+      await navigator.clipboard.writeText(selected.content);
+      setNotice("内容已复制");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "复制失败，请手动选中复制");
+    }
   };
 
-  const closeEdit = () => {
+  const closeEdit = async () => {
     const changed = selected && (draft.content !== selected.content || draft.category !== selected.category);
-    if (changed && !window.confirm("尚未保存修改，确定关闭？")) return;
+    if (changed) {
+      const confirmed = await requestConfirm({
+        title: "放弃修改？",
+        message: "尚未保存修改，确定关闭？",
+        confirmLabel: "放弃并关闭",
+        cancelLabel: "继续编辑",
+        danger: true,
+      });
+      if (!confirmed) return;
+    }
     setEditOpen(false);
   };
 
@@ -497,10 +530,10 @@ export function QuickCapturesPage() {
       <Modal
         open={editOpen}
         title="编辑快速记录"
-        onClose={closeEdit}
+        onClose={() => void closeEdit()}
         footer={(
           <div className="modal-actions">
-            <button className="button button--secondary" onClick={closeEdit}>取消</button>
+            <button className="button button--secondary" onClick={() => void closeEdit()}>取消</button>
             <button className="button" disabled={!draft.content.trim() || saving} onClick={() => void saveEdit()}>{saving ? "保存中…" : "保存修改"}</button>
           </div>
         )}

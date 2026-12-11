@@ -117,65 +117,6 @@ fn normalize_file_page(offset: Option<i64>, limit: Option<i64>) -> Result<(i64, 
 }
 
 #[tauri::command]
-pub fn managed_files_list(
-    state: State<'_, AppState>,
-    project_id: String,
-    category: String,
-) -> Result<Vec<ManagedFile>, String> {
-    let pool = state.pool();
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    validate_project(&connection, &project_id)?;
-    if !category.is_empty() {
-        validate_category(&connection, &project_id, &category)?;
-    }
-    let mut statement = connection
-        .prepare(
-            "SELECT id,project_id,category,folder_id,display_name,relative_path,extension,
-                    size_bytes,version_count,current_hash,modified_at,created_at
-             FROM managed_files
-             WHERE project_id=?1 AND (?2='' OR category=?2)
-             ORDER BY display_name COLLATE NOCASE,id",
-        )
-        .map_err(|error| error.to_string())?;
-    let rows = statement
-        .query_map(params![project_id, category], map_file)
-        .map_err(|error| error.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-pub fn managed_files_folder_list(
-    state: State<'_, AppState>,
-    project_id: String,
-    category: String,
-    folder_id: Option<String>,
-) -> Result<Vec<ManagedFile>, String> {
-    let pool = state.pool();
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    validate_project(&connection, &project_id)?;
-    validate_category(&connection, &project_id, &category)?;
-    if category == "literature" && folder_id.is_some() {
-        return Err("文献分类使用知识库文件夹层级，不能创建项目文件夹".into());
-    }
-    validate_project_folder_context(&connection, &project_id, &category, folder_id.as_deref())?;
-    let mut statement = connection
-        .prepare(
-            "SELECT id,project_id,category,folder_id,display_name,relative_path,extension,
-                    size_bytes,version_count,current_hash,modified_at,created_at
-             FROM managed_files
-             WHERE project_id=?1 AND category=?2 AND folder_id IS ?3
-             ORDER BY display_name COLLATE NOCASE,id",
-        )
-        .map_err(|error| error.to_string())?;
-    let rows = statement
-        .query_map(params![project_id, category, folder_id], map_file)
-        .map_err(|error| error.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
 pub fn managed_files_folder_page(
     state: State<'_, AppState>,
     project_id: String,
@@ -247,13 +188,6 @@ pub fn managed_files_folder_page(
         limit,
         has_more: offset.saturating_add(returned) < total,
     })
-}
-
-#[tauri::command]
-pub fn managed_file_get(state: State<'_, AppState>, id: String) -> Result<ManagedFile, String> {
-    let pool = state.pool();
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    query_file(&connection, &id)
 }
 
 #[tauri::command]
@@ -481,7 +415,7 @@ fn rename_project_file_category(
         ));
     }
     let path_changed = source != target;
-    if path_changed && target.exists() {
+    if path_changed && storage::target_conflicts(&source, &target) {
         return Err(format!(
             "项目物理目录中已经存在“{}”，请先处理该目录",
             target.display()
@@ -1004,7 +938,7 @@ pub fn project_file_folder_rename(
         .parent()
         .ok_or_else(|| "文件夹父目录无效".to_string())?;
     let target = parent.join(&name);
-    if target.exists() {
+    if storage::target_conflicts(&source, &target) {
         return Err(format!("当前目录中已存在名为“{name}”的文件夹或文件"));
     }
     storage::move_path(&source, &target)?;
@@ -1058,10 +992,9 @@ pub fn project_file_folder_rename(
                 )
                 .map_err(|error| error.to_string())?;
         }
-        Ok(())
+        transaction.commit().map_err(|error| error.to_string())
     })();
     if let Err(error) = database_result {
-        let _ = transaction.rollback();
         let rollback = storage::move_path(&target, &source);
         return Err(match rollback {
             Ok(()) => format!("重命名文件夹记录失败，物理目录已恢复：{error}"),
@@ -1070,7 +1003,6 @@ pub fn project_file_folder_rename(
             }
         });
     }
-    transaction.commit().map_err(|error| error.to_string())?;
     query_project_folder(&connection, &id)
 }
 
@@ -1371,7 +1303,7 @@ pub fn managed_file_rename(
         .parent()
         .ok_or_else(|| "受管文件目录无效".to_string())?;
     let target = parent.join(&new_name);
-    if target.exists() {
+    if storage::target_conflicts(&source, &target) {
         return Err(format!("当前分类中已存在同名文件：{new_name}"));
     }
     let mut journal = path_operation::prepare(
@@ -1412,8 +1344,10 @@ pub fn managed_file_rename(
             rollback,
         ));
     }
+    let updated = query_file(&connection, &input.id)?;
+    drop(connection);
     finish_path_operation(&pool, &root, &journal);
-    query_file(&connection, &input.id)
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -1517,8 +1451,10 @@ pub async fn managed_file_move(
                 rollback,
             ));
         }
+        let updated = query_file(&connection, &input.id)?;
+        drop(connection);
         finish_path_operation(&pool, &root, &journal);
-        query_file(&connection, &input.id)
+        Ok(updated)
     })
     .await
     .map_err(|error| format!("文件移动后台任务异常：{error}"))?
@@ -1559,21 +1495,6 @@ pub fn managed_file_absolute_path(
         return Err("受管文件路径失效".into());
     }
     Ok(path.to_string_lossy().to_string())
-}
-
-#[tauri::command]
-pub fn managed_files_reconcile_project(
-    state: State<'_, AppState>,
-    project_id: String,
-) -> Result<i64, String> {
-    let _operation = state.operation_guard();
-    let root = state.data_root();
-    let pool = state.pool();
-    {
-        let connection = pool.get().map_err(|error| error.to_string())?;
-        validate_project(&connection, &project_id)?;
-    }
-    reconcile_managed_file_categories(&root, &pool, Some(&project_id)).map(|count| count as i64)
 }
 
 #[tauri::command]
@@ -2471,52 +2392,56 @@ pub async fn archive_extract(
     .map_err(|error| format!("压缩文件解压后台任务异常：{error}"))?
 }
 
-#[tauri::command]
-pub async fn archive_extract_zip(
-    state: State<'_, AppState>,
-    input: ArchiveExtractInput,
-) -> Result<archive::ArchiveExtractReport, String> {
-    let state = (*state).clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _operation = state.operation_guard();
-        archive::extract_archive(
-            Path::new(input.archive_path.trim()),
-            Path::new(input.destination_dir.trim()),
-        )
-    })
-    .await
-    .map_err(|error| format!("压缩文件解压后台任务异常：{error}"))?
+const RISKY_EXTERNAL_EXTENSIONS: &[&str] = &[
+    "exe", "msi", "msp", "bat", "cmd", "com", "scr", "pif", "ps1", "psm1", "vbs", "vbe", "js",
+    "jse", "wsf", "wsh", "hta", "cpl", "msc", "jar", "lnk", "reg", "inf", "dll", "ocx",
+];
+
+fn validate_local_external_path(path: &str, empty_message: &str) -> Result<PathBuf, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(empty_message.into());
+    }
+    if trimmed.contains("://") {
+        return Err("只允许操作本地文件路径".into());
+    }
+    // Reject Windows UNC paths (`\\host\share\...` or `//host/share/...`).
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+        return Err("不允许打开或定位网络共享（UNC）路径".into());
+    }
+    let candidate = PathBuf::from(trimmed);
+    if !candidate.is_absolute() {
+        return Err("文件路径必须是本地绝对路径".into());
+    }
+    Ok(candidate)
 }
 
 #[tauri::command]
 pub fn open_external_path(path: String) -> Result<(), String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err("要打开的文件路径为空".into());
-    }
-    // 这个命令直接交给 ShellExecute，因此只接受本地绝对路径：
-    // 不放过 URL（http/https/file/smb 等 scheme 会把内容交给别的处理器），
-    // 也不允许相对路径（会按进程当前目录解析，行为不可预测）。
-    if trimmed.contains("://") {
-        return Err("只允许打开本地文件路径".into());
-    }
-    let candidate = Path::new(trimmed);
-    if !candidate.is_absolute() {
-        return Err("要打开的文件路径必须是绝对路径".into());
-    }
+    let candidate = validate_local_external_path(&path, "要打开的文件路径为空")?;
     if !candidate.exists() {
         return Err(format!("要打开的文件不存在：{}", candidate.display()));
     }
-    open::that(candidate).map_err(|error| error.to_string())
+    if candidate.is_file() {
+        if let Some(ext) = candidate
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(|value| value.to_ascii_lowercase())
+        {
+            if RISKY_EXTERNAL_EXTENSIONS.contains(&ext.as_str()) {
+                return Err(format!(
+                    "出于安全限制，不允许直接运行 .{ext} 可执行或脚本文件；请在资源管理器中自行确认后打开"
+                ));
+            }
+        }
+    }
+    open::that(&candidate).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub fn reveal_external_path(path: String) -> Result<(), String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err("要定位的文件或文件夹路径为空".into());
-    }
-    reveal_existing_path(Path::new(trimmed))
+    let candidate = validate_local_external_path(&path, "要定位的文件或文件夹路径为空")?;
+    reveal_existing_path(&candidate)
 }
 
 pub(crate) fn reveal_existing_path(target: &Path) -> Result<(), String> {
@@ -3011,12 +2936,6 @@ pub fn reconcile_managed_file_categories(
         repaired += 1;
     }
     Ok(repaired)
-}
-
-#[tauri::command]
-pub fn project_storage_reconcile(state: State<'_, AppState>) -> Result<i64, String> {
-    let _operation = state.operation_guard();
-    reconcile_all_project_storage(&state.data_root(), &state.pool()).map(|count| count as i64)
 }
 
 pub fn reconcile_all_project_storage(root: &Path, pool: &DbPool) -> Result<usize, String> {

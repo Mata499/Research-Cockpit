@@ -2,7 +2,7 @@
 
 > 项目路径：`D:\Research-Cockpit`  
 > 技术栈：Tauri 2 + React 19 + TypeScript + Rust + SQLite  
-> 当前数据库：migration 038
+> 当前数据库：migration 001–040
 
 ---
 

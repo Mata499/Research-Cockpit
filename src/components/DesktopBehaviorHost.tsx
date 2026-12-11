@@ -98,6 +98,13 @@ export function DesktopBehaviorHost() {
       if (isInlineAutosaveShortcut) return;
       const action = getDesktopShortcutAction(event);
       if (!action) return;
+      if (action === "find") {
+        const findEvent = new CustomEvent("app:find", { cancelable: true });
+        window.dispatchEvent(findEvent);
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       if (action === "save") {

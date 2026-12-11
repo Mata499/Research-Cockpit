@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,86 @@ import unittest
 from pathlib import Path
 
 from project_schema import schema_version
+
+
+class QqCalendarSchemaTests(unittest.TestCase):
+    def load_schema(self, version: int | None = None) -> sqlite3.Connection:
+        root = Path(__file__).resolve().parents[1]
+        db = sqlite3.connect(":memory:")
+        db.execute("PRAGMA foreign_keys=ON")
+        for migration in sorted((root / "src-tauri/migrations").glob("*.sql")):
+            migration_version = int(migration.name.split("_", 1)[0])
+            if version is not None and migration_version > version:
+                continue
+            db.executescript(migration.read_text(encoding="utf-8"))
+        return db
+
+    def test_qq_collection_selection_and_cascade(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        conn = self.load_schema()
+        self.assertEqual(
+            conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0],
+            schema_version(root),
+        )
+        conn.execute(
+            "INSERT INTO caldav_accounts(id,email,credential_target) VALUES('a','sample@qq.com','credential')"
+        )
+        urls = ["https://dav.qq.com/calendar/a/", "https://dav.qq.com/calendar/b/"]
+        for i, url in enumerate(urls):
+            conn.execute(
+                "INSERT INTO caldav_collections(account_id,calendar_url,display_name,enabled,is_present) VALUES(?,?,?,?,1)",
+                ("a", url, f"集合 {i + 1}", 1 if i == 0 else 0),
+            )
+            conn.execute(
+                "INSERT INTO caldav_events(id,account_id,calendar_url,remote_uid,title,start_at) VALUES(?,?,?,?,?,?)",
+                (f"e{i}", "a", url, f"id-{i}", f"日程 {i + 1}", "2026-10-13T10:00:00"),
+            )
+        query = """SELECT e.id FROM caldav_events e
+          JOIN caldav_accounts a ON a.id=e.account_id
+          JOIN caldav_collections c ON c.account_id=e.account_id AND c.calendar_url=e.calendar_url
+          WHERE a.enabled=1 AND c.enabled=1 AND c.is_present=1"""
+        self.assertEqual(conn.execute(query).fetchall(), [("e0",)])
+        conn.execute("UPDATE caldav_collections SET enabled=0 WHERE calendar_url=?", (urls[0],))
+        conn.execute("UPDATE caldav_collections SET enabled=1 WHERE calendar_url=?", (urls[1],))
+        self.assertEqual(conn.execute(query).fetchall(), [("e1",)])
+        conn.execute("DELETE FROM caldav_accounts WHERE id='a'")
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM caldav_collections").fetchone()[0], 0)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM caldav_events").fetchone()[0], 0)
+        self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_qq_todo_pending_write_upgrade_and_cascade(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        db = self.load_schema(39)
+        db.execute(
+            "INSERT INTO caldav_accounts(id,email,credential_target,todo_sync_enabled) "
+            "VALUES('account','test@qq.com','testkey',1)"
+        )
+        db.execute(
+            "INSERT INTO caldav_events(id,account_id,calendar_url,remote_uid,title,start_at,remote_etag) "
+            "VALUES('r','account','https://dav.qq.com/calendar/a/','uid','⭕ 购买材料','2026-10-19T00:00:00','etag-old')"
+        )
+        db.execute("INSERT INTO todos(id,title,completed) VALUES('qq-todo:r','购买材料',1)")
+        db.execute(
+            "INSERT INTO caldav_todo_links(todo_id,account_id,calendar_url,remote_uid,remote_completed) "
+            "VALUES('qq-todo:r','account','https://dav.qq.com/calendar/a/','uid',1)"
+        )
+        migration = root / "src-tauri/migrations/040_qq_todo_write_confirmation.sql"
+        db.executescript(migration.read_text(encoding="utf-8"))
+        self.assertEqual(db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0], 40)
+        db.execute(
+            "INSERT INTO caldav_todo_pending_writes(todo_id,expected_completed,prior_etag) "
+            "VALUES('qq-todo:r',1,'etag-old')"
+        )
+        self.assertEqual(
+            db.execute("SELECT expected_completed FROM caldav_todo_pending_writes").fetchone(),
+            (1,),
+        )
+        db.execute("DELETE FROM todos WHERE id='qq-todo:r'")
+        self.assertEqual(
+            db.execute("SELECT COUNT(*) FROM caldav_todo_pending_writes").fetchone()[0],
+            0,
+        )
+        self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
 
 class SchemaVersionTests(unittest.TestCase):

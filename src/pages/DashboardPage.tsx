@@ -38,6 +38,12 @@ import type { CountdownItem, DailyFocusPlan, DashboardData, TaskItem, TodoItem }
 
 type TodoTab = "todo" | "done";
 
+const TASK_IMPORTANCE_LABELS: Record<string, string> = {
+  high: "高优先级",
+  medium: "中优先级",
+  low: "低优先级",
+};
+
 function completedDateLabel(value: string | null) {
   const date = parseAppDateTime(value);
   if (!date) return "完成时间未知";
@@ -76,6 +82,8 @@ export function DashboardPage() {
   const [countdownForm, setCountdownForm] = useState({ id: "", title: "", targetDate: beijingToday() });
   const [countdownBusy, setCountdownBusy] = useState(false);
   const [countdownError, setCountdownError] = useState("");
+  const [focusTaskBusyId, setFocusTaskBusyId] = useState<string | null>(null);
+  const [focusActionError, setFocusActionError] = useState("");
   const projectCarouselRef = useRef<HTMLDivElement>(null);
 
   // QQ synchronization runs in the Rust background worker. Refresh the dashboard
@@ -309,7 +317,26 @@ export function DashboardPage() {
     }
   };
 
-  if (loading) return <div className="page workspace-page"><div className="workspace-scroll"><Skeleton lines={12} /></div></div>;
+  const toggleFocusTaskDone = async (task: TaskItem) => {
+    if (focusTaskBusyId) return;
+    const nextStatus = task.status === "completed" ? "in_progress" : "completed";
+    setFocusTaskBusyId(task.id);
+    setFocusActionError("");
+    try {
+      await command("task_status_update", { id: task.id, status: nextStatus });
+      setData((current) => current ? {
+        ...current,
+        focusTasks: current.focusTasks.map((item) => item.id === task.id ? { ...item, status: nextStatus } : item),
+      } : current);
+      void reload();
+    } catch (cause) {
+      setFocusActionError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setFocusTaskBusyId(null);
+    }
+  };
+
+  if (loading && !data) return <div className="page workspace-page"><div className="workspace-scroll"><Skeleton lines={12} /></div></div>;
   if (error || !data) return <div className="page workspace-page"><ErrorNotice message={error ?? "首页数据为空"} onRetry={() => void reload()} /></div>;
 
   return (
@@ -335,13 +362,32 @@ export function DashboardPage() {
             action={<button type="button" className="button button--ghost button--small" onClick={() => void openFocusManager()}>确认与调整</button>}
           >
             <div className="focus-list dashboard-card-scroll">
-              {data.focusTasks.length === 0 ? <p className="muted">暂无重点</p> : data.focusTasks.map((task, index) => (
-                <article key={task.id}>
-                  <span className="focus-index">0{index + 1}</span>
-                  <div><strong>{task.title}</strong><p>{task.stageName ?? "未分配阶段"}{task.dueAt ? ` · ${task.dueAt.slice(0, 10)}` : ""}</p></div>
-                  <StatusBadge status={task.status} />
-                </article>
-              ))}
+              {focusActionError ? <p className="todo-board-error" role="alert">{focusActionError}</p> : null}
+              {data.focusTasks.length === 0 ? <p className="muted">暂无重点</p> : data.focusTasks.map((task, index) => {
+                const completed = task.status === "completed";
+                return (
+                  <article key={task.id} className={completed ? "is-completed" : undefined}>
+                    <button
+                      type="button"
+                      className={`focus-check${completed ? " is-completed" : ""}`}
+                      disabled={focusTaskBusyId !== null}
+                      data-tooltip={completed ? "标为进行中" : "标为已完成"}
+                      aria-label={`${completed ? "标为进行中" : "标为已完成"}：${task.title}`}
+                      onClick={() => void toggleFocusTaskDone(task)}
+                    >
+                      {completed ? <Check size={15} /> : <span className="focus-index">0{index + 1}</span>}
+                    </button>
+                    <Link
+                      className="focus-task-link"
+                      to={`/projects/${encodeURIComponent(task.projectId)}?tab=tasks&task=${encodeURIComponent(task.id)}`}
+                    >
+                      <strong>{task.title}</strong>
+                      <p>{task.stageName ?? "未分配阶段"}{task.dueAt ? ` · ${task.dueAt.slice(0, 10)}` : ""}</p>
+                    </Link>
+                    <StatusBadge status={task.status} />
+                  </article>
+                );
+              })}
             </div>
           </Card>
 
@@ -500,7 +546,7 @@ export function DashboardPage() {
           <section>
             <h3>推荐任务</h3>
             <div className="focus-candidates">
-              {(focusPlan?.candidates ?? []).map((task) => <button type="button" key={task.id} className={focusTaskIds.includes(task.id) ? "selected" : ""} onClick={() => toggleFocusTask(task.id)}><strong>{task.title}</strong><span>{task.stageName ?? "未分配阶段"} · {task.importance}</span></button>)}
+              {(focusPlan?.candidates ?? []).map((task) => <button type="button" key={task.id} className={focusTaskIds.includes(task.id) ? "selected" : ""} onClick={() => toggleFocusTask(task.id)}><strong>{task.title}</strong><span>{task.stageName ?? "未分配阶段"} · {TASK_IMPORTANCE_LABELS[task.importance] ?? task.importance}</span></button>)}
               {!focusBusy && (focusPlan?.candidates.length ?? 0) === 0 ? <p className="muted">暂无可推荐的未完成任务。</p> : null}
             </div>
           </section>

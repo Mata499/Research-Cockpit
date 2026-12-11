@@ -1,9 +1,9 @@
 # G Research Cockpit v1.1.4 当前产品基线
 
-> 文件名 `PRODUCT_BASELINE_V3.md` 为历史兼容保留；本文内容已经更新为 **2026-10-19 v1.1.4 当前源码基线**。  
-> 平台：Windows 10/11 64 位  
-> 技术栈：Tauri 2 + React 19 + TypeScript + Rust + SQLite  
-> 数据库：migration 038  
+> 文件名 `PRODUCT_BASELINE_V3.md` 为历史兼容保留；本文内容已经更新为 **2026-10-19 v1.1.4 当前源码基线**。
+> 平台：Windows 10/11 64 位
+> 技术栈：Tauri 2 + React 19 + TypeScript + Rust + SQLite
+> 数据库：migration 001–040
 > 用户模式：单用户、无应用账号登录、本地优先
 
 ---
@@ -268,12 +268,12 @@ pdf.js
 - 数据导出；
 - 脱敏诊断中心；
 - 快捷键；
-- AI 接口占位；
+- 定位助手（本地检索：问“在哪”，返回应用内位置 + 磁盘路径）；
 - 关于。
 
 数据安全机制包括：
 
-- SQLite migration 001–038；
+- SQLite migration 001–040；
 - 原子文件操作；
 - path/import/trash/history journal；
 - 启动恢复；

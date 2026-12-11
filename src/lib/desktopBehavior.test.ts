@@ -8,9 +8,10 @@ import {
 } from "./desktopBehavior";
 
 describe("desktop behavior utilities", () => {
-  it("finds text editors but ignores non-text controls", () => {
-    document.body.innerHTML = '<div><input id="text" value="abc"><input id="check" type="checkbox"></div>';
+  it("finds text and email editors but ignores non-text controls", () => {
+    document.body.innerHTML = '<div><input id="text" value="abc"><input id="email" type="email" value="a@b.com"><input id="check" type="checkbox"></div>';
     expect(findEditableTarget(document.getElementById("text"))).toBeInstanceOf(HTMLInputElement);
+    expect(findEditableTarget(document.getElementById("email"))).toBeInstanceOf(HTMLInputElement);
     expect(findEditableTarget(document.getElementById("check"))).toBeNull();
   });
 
@@ -18,6 +19,7 @@ describe("desktop behavior utilities", () => {
     expect(getDesktopShortcutAction({ key: "F5", ctrlKey: false, metaKey: false, shiftKey: false, altKey: false })).toBe("block");
     expect(getDesktopShortcutAction({ key: "r", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false })).toBe("block");
     expect(getDesktopShortcutAction({ key: "s", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false })).toBe("save");
+    expect(getDesktopShortcutAction({ key: "f", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false })).toBe("find");
     expect(getDesktopShortcutAction({ key: "c", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false })).toBeNull();
   });
 

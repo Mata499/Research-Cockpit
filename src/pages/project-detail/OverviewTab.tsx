@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronUp, Plus, Settings2, Trash2 } from "lucide-react";
+import { useNavigate } from "react-router";
 import { ErrorNotice } from "../../components/ErrorNotice";
 import { Modal } from "../../components/Modal";
 import { ProgressBar } from "../../components/ProgressBar";
 import { StatusBadge } from "../../components/StatusBadge";
 import { TextView, plainTextExcerpt } from "../../components/TextEditor";
+import { command } from "../../lib/backend";
 import { confirmDelete, requestConfirm } from "../../lib/confirm";
 import { projectWorkspace, type ProjectOverview } from "../../lib/projectWorkspace";
 import { formatBeijingDateTime } from "../../lib/timezone";
@@ -32,8 +34,17 @@ interface StageDraft {
 
 const makeStageKey = () => `stage-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`}`;
 
+interface LinkedZoteroSummary {
+  key: string;
+  title: string;
+  authors: string;
+  date: string;
+}
+
 export function OverviewTab({ project, onNavigate, onChanged }: OverviewTabProps) {
+  const navigate = useNavigate();
   const [summary, setSummary] = useState<ProjectOverview | null>(null);
+  const [linkedZotero, setLinkedZotero] = useState<LinkedZoteroSummary[]>([]);
   const [error, setError] = useState("");
   const [stageManagerOpen, setStageManagerOpen] = useState(false);
   const [stageDrafts, setStageDrafts] = useState<StageDraft[]>([]);
@@ -47,9 +58,23 @@ export function OverviewTab({ project, onNavigate, onChanged }: OverviewTabProps
   const canManageStages = project.status === "active" || project.status === "paused";
 
   useEffect(() => {
+    let cancelled = false;
+    setError("");
     void projectWorkspace.loadOverview(project.id)
-      .then(setSummary)
-      .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+      .then((value) => {
+        if (!cancelled) setSummary(value);
+      })
+      .catch((cause) => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
+      });
+    void command<LinkedZoteroSummary[]>("zotero_project_items", { projectId: project.id })
+      .then((items) => {
+        if (!cancelled && Array.isArray(items)) setLinkedZotero(items);
+      })
+      .catch(() => {
+        if (!cancelled) setLinkedZotero([]);
+      });
+    return () => { cancelled = true; };
   }, [project.id]);
 
   const openStageManager = () => {
@@ -247,7 +272,7 @@ export function OverviewTab({ project, onNavigate, onChanged }: OverviewTabProps
           </article>
         )) : <p className="muted-text">暂无实验记录。</p>}
       </section>
-      <section className="paper-panel span-2">
+      <section className="paper-panel">
         <header><h2>最新文件</h2><button className="text-link" onClick={() => onNavigate("files")}>查看文件</button></header>
         {summary?.files.length ? summary.files.map((file) => (
           <article className="summary-row" key={file.id}>
@@ -255,6 +280,23 @@ export function OverviewTab({ project, onNavigate, onChanged }: OverviewTabProps
             <span>{file.extension || "文件"}</span>
           </article>
         )) : <p className="muted-text">暂无项目文件。</p>}
+      </section>
+      <section className="paper-panel">
+        <header><h2>关联 Zotero 文献</h2><button className="text-link" onClick={() => onNavigate("files")}>管理文献</button></header>
+        {linkedZotero.length ? linkedZotero.slice(0, 6).map((item) => (
+          <button
+            type="button"
+            className="summary-row summary-row--link"
+            key={item.key}
+            onClick={() => navigate(`/knowledge?item=${encodeURIComponent(item.key)}`)}
+          >
+            <div>
+              <strong>{item.title || "未命名条目"}</strong>
+              <span>{[item.authors, item.date].filter(Boolean).join(" · ") || "Zotero 文献"}</span>
+            </div>
+            <span>详情 →</span>
+          </button>
+        )) : <p className="muted-text">暂未关联 Zotero 文献。</p>}
       </section>
 
       <Modal

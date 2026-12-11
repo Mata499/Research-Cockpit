@@ -142,7 +142,7 @@ fn parse_parameters(value: &str) -> (String, HashMap<String, String>) {
     (primary, params)
 }
 
-pub fn decode_base64_bytes(input: &[u8]) -> Vec<u8> {
+fn decode_base64_bytes(input: &[u8]) -> Vec<u8> {
     fn value(byte: u8) -> Option<u8> {
         match byte {
             b'A'..=b'Z' => Some(byte - b'A'),
@@ -229,12 +229,28 @@ fn decode_charset(bytes: &[u8], charset: Option<&str>) -> String {
 }
 
 fn decode_encoded_words(value: &str) -> String {
-    let regex = Regex::new(r"(?i)=\?([^?]+)\?([bq])\?([^?]+)\?=").expect("encoded word regex");
+    static ADJACENT_WS: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static ENCODED_WORD: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let adjacent_ws = ADJACENT_WS.get_or_init(|| {
+        Regex::new(r"(?i)(\?=)[ \t\r\n]+(=\?[^?]+\?[bq]\?[^?]+\?=)").expect("adjacent ws regex")
+    });
+    let regex = ENCODED_WORD.get_or_init(|| {
+        Regex::new(r"(?i)=\?([^?]+)\?([bq])\?([^?]+)\?=").expect("encoded word regex")
+    });
+    // RFC 2047 §6.2: linear whitespace between adjacent encoded-words is ignored.
+    let mut normalized = value.to_string();
+    loop {
+        let next = adjacent_ws.replace_all(&normalized, "$1$2").into_owned();
+        if next == normalized {
+            break;
+        }
+        normalized = next;
+    }
     let mut output = String::new();
     let mut last = 0usize;
-    for captures in regex.captures_iter(value) {
+    for captures in regex.captures_iter(&normalized) {
         let matched = captures.get(0).expect("whole match");
-        output.push_str(&value[last..matched.start()]);
+        output.push_str(&normalized[last..matched.start()]);
         let charset = captures.get(1).map(|item| item.as_str()).unwrap_or("utf-8");
         let mode = captures.get(2).map(|item| item.as_str()).unwrap_or("q");
         let payload = captures
@@ -249,8 +265,8 @@ fn decode_encoded_words(value: &str) -> String {
         output.push_str(&decode_charset(&bytes, Some(charset)));
         last = matched.end();
     }
-    output.push_str(&value[last..]);
-    output.replace("?= =?", "?==?").trim().to_string()
+    output.push_str(&normalized[last..]);
+    output.trim().to_string()
 }
 
 fn decode_body(headers: &HashMap<String, String>, body: &[u8]) -> String {
@@ -323,18 +339,56 @@ fn safe_filename(value: &str, fallback: &str) -> String {
 }
 
 fn parse_address_list(value: &str) -> Vec<String> {
-    value
-        .split(',')
-        .map(decode_encoded_words)
-        .map(|item| item.trim().to_string())
-        .filter(|item| !item.is_empty())
-        .collect()
+    let mut items = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut angle_depth = 0usize;
+    for ch in value.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes {
+            current.push(ch);
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            current.push(ch);
+            continue;
+        }
+        if !in_quotes {
+            if ch == '<' {
+                angle_depth += 1;
+            } else if ch == '>' {
+                angle_depth = angle_depth.saturating_sub(1);
+            } else if ch == ',' && angle_depth == 0 {
+                let decoded = decode_encoded_words(&current).trim().to_string();
+                if !decoded.is_empty() {
+                    items.push(decoded);
+                }
+                current.clear();
+                continue;
+            }
+        }
+        current.push(ch);
+    }
+    let decoded = decode_encoded_words(&current).trim().to_string();
+    if !decoded.is_empty() {
+        items.push(decoded);
+    }
+    items
 }
 
 fn parse_sender(value: &str) -> (String, String) {
+    static EMAIL_REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let decoded = decode_encoded_words(value);
-    let email_regex =
-        Regex::new(r"(?i)<?([A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,})>?").expect("email regex");
+    let email_regex = EMAIL_REGEX.get_or_init(|| {
+        Regex::new(r"(?i)<?([A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,})>?").expect("email regex")
+    });
     let email = email_regex
         .captures(&decoded)
         .and_then(|captures| captures.get(1))
@@ -359,8 +413,9 @@ fn sanitize_css_length(value: &str, allow_negative: bool) -> Option<String> {
     if trimmed == "0" || trimmed == "0.0" {
         return Some("0".to_string());
     }
-    let captures = Regex::new(r"(?i)^(-?\d+(?:\.\d+)?)(em|rem|px|pt|%)$")
-        .expect("safe css length regex")
+    static CSS_LEN_REGEX: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let captures = CSS_LEN_REGEX
+        .get_or_init(|| Regex::new(r"(?i)^(-?\d+(?:\.\d+)?)(em|rem|px|pt|%)$").expect("css len"))
         .captures(trimmed)?;
     let number = captures.get(1)?.as_str().parse::<f64>().ok()?;
     if !number.is_finite() || (!allow_negative && number < 0.0) {
@@ -421,26 +476,74 @@ fn escape_html_attribute(value: &str) -> String {
 }
 
 fn sanitize_html(input: &str) -> String {
+    static STRIP_TAG_REGEXES: std::sync::OnceLock<Vec<(Regex, Regex)>> = std::sync::OnceLock::new();
+    static DANGEROUS_ATTR: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static STYLE_ATTR: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static HREF_ATTR: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static IMAGE_TAG: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static IMAGE_SRC: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static IMAGE_ALT: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+
+    let tag_regexes = STRIP_TAG_REGEXES.get_or_init(|| {
+        [
+            "script", "style", "iframe", "object", "embed", "form", "input", "button", "textarea",
+            "select", "option", "svg", "math", "canvas", "template", "meta", "link", "base",
+            "video", "audio", "source",
+        ]
+        .iter()
+        .map(|tag| {
+            (
+                Regex::new(&format!(r"(?is)<{tag}\b[^>]*>.*?</{tag}\s*>"))
+                    .expect("paired tag regex"),
+                Regex::new(&format!(r"(?is)<{tag}\b[^>]*/?>")).expect("single tag regex"),
+            )
+        })
+        .collect()
+    });
+    let dangerous_attr = DANGEROUS_ATTR.get_or_init(|| {
+        Regex::new(
+            r#"(?is)[\s/]+(on[a-z0-9_-]+|class|id|srcset|formaction|poster|background|xlink:href)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#,
+        )
+        .expect("attribute regex")
+    });
+    let style_attr = STYLE_ATTR.get_or_init(|| {
+        Regex::new(r#"(?is)[\s/]+style\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
+            .expect("style attribute regex")
+    });
+    let href_attr = HREF_ATTR.get_or_init(|| {
+        Regex::new(r#"(?is)[\s/]+href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
+            .expect("href regex")
+    });
+    let image_tag = IMAGE_TAG.get_or_init(|| Regex::new(r"(?is)<img(?:\s|/)[^>]*>").expect("img"));
+    let image_src = IMAGE_SRC.get_or_init(|| {
+        Regex::new(r#"(?is)[\s/]+src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
+            .expect("image source regex")
+    });
+    let image_alt = IMAGE_ALT.get_or_init(|| {
+        Regex::new(r#"(?is)[\s/]+alt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
+            .expect("image alt regex")
+    });
+
+    // Loop to prevent nested-tag bypasses like `<scr<script></script>ipt>`.
     let mut html = input.to_string();
-    for tag in [
-        "script", "style", "iframe", "object", "embed", "form", "input", "button", "textarea",
-        "select", "option", "svg", "math", "canvas", "template", "meta", "link",
-    ] {
-        let paired =
-            Regex::new(&format!(r"(?is)<{tag}\b[^>]*>.*?</{tag}\s*>")).expect("paired tag regex");
-        html = paired.replace_all(&html, "").into_owned();
-        let single = Regex::new(&format!(r"(?is)<{tag}\b[^>]*/?>")).expect("single tag regex");
-        html = single.replace_all(&html, "").into_owned();
+    for _ in 0..4 {
+        let before = html.clone();
+        for (paired, single) in tag_regexes {
+            html = paired.replace_all(&html, "").into_owned();
+            html = single.replace_all(&html, "").into_owned();
+        }
+        if html == before {
+            break;
+        }
     }
-    html = Regex::new(
-        r#"(?is)\s+(on[a-z]+|class|id|srcset|formaction)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#,
-    )
-    .expect("attribute regex")
-    .replace_all(&html, "")
-    .into_owned();
-    let style = Regex::new(r#"(?is)\s+style\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
-        .expect("style attribute regex");
-    html = style
+    for _ in 0..3 {
+        let next = dangerous_attr.replace_all(&html, "").into_owned();
+        if next == html {
+            break;
+        }
+        html = next;
+    }
+    html = style_attr
         .replace_all(&html, |captures: &regex::Captures<'_>| {
             let raw = captures
                 .get(1)
@@ -456,55 +559,70 @@ fn sanitize_html(input: &str) -> String {
             }
         })
         .into_owned();
-    let href = Regex::new(r#"(?is)href\s*=\s*("([^"]*)"|'([^']*)')"#).expect("href regex");
-    html = href
+    html = href_attr
         .replace_all(&html, |captures: &regex::Captures<'_>| {
             let value = captures
-                .get(2)
+                .get(1)
+                .or_else(|| captures.get(2))
                 .or_else(|| captures.get(3))
                 .map(|item| item.as_str())
-                .unwrap_or_default();
-            if value.starts_with("https://")
-                || value.starts_with("mailto:")
-                || value.starts_with('#')
+                .unwrap_or_default()
+                .trim();
+            let lower = value.to_ascii_lowercase();
+            if lower.starts_with("https://")
+                || lower.starts_with("http://")
+                || lower.starts_with("mailto:")
+                || lower.starts_with('#')
             {
                 format!(
-                    "href=\"{}\" rel=\"noreferrer noopener\"",
-                    value.replace('"', "&quot;")
+                    " href=\"{}\" rel=\"noreferrer noopener\"",
+                    escape_html_attribute(value)
                 )
             } else {
-                "href=\"#\"".to_string()
+                " href=\"#\"".to_string()
             }
         })
         .into_owned();
-    let image = Regex::new(r"(?is)<img\b[^>]*>").expect("image regex");
-    let source = Regex::new(r#"(?is)\bsrc\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))"#)
-        .expect("image source regex");
-    html = image
+    html = image_tag
         .replace_all(&html, |captures: &regex::Captures<'_>| {
             let tag = captures
                 .get(0)
                 .map(|item| item.as_str())
                 .unwrap_or_default();
-            let source_value = source
+            let source_value = image_src
                 .captures(tag)
                 .and_then(|items| {
                     items
-                        .get(2)
+                        .get(1)
+                        .or_else(|| items.get(2))
                         .or_else(|| items.get(3))
-                        .or_else(|| items.get(4))
                 })
-                .map(|item| item.as_str())
+                .map(|item| item.as_str().trim())
                 .unwrap_or_default();
-            if source_value.starts_with("data:image/png;base64,")
-                || source_value.starts_with("data:image/jpeg;base64,")
-                || source_value.starts_with("data:image/gif;base64,")
-                || source_value.starts_with("data:image/webp;base64,")
+            let lower = source_value.to_ascii_lowercase();
+            if lower.starts_with("data:image/png;base64,")
+                || lower.starts_with("data:image/jpeg;base64,")
+                || lower.starts_with("data:image/gif;base64,")
+                || lower.starts_with("data:image/webp;base64,")
             {
-                tag.to_string()
-            } else if source_value.starts_with("https://")
-                || source_value.starts_with("http://")
-                || source_value.starts_with("//")
+                // Rebuild <img> from scratch so no bypassed event/attributes survive.
+                let alt = image_alt
+                    .captures(tag)
+                    .and_then(|items| {
+                        items
+                            .get(1)
+                            .or_else(|| items.get(2))
+                            .or_else(|| items.get(3))
+                    })
+                    .map(|item| escape_html_attribute(item.as_str()))
+                    .unwrap_or_default();
+                format!(
+                    "<img src=\"{}\" alt=\"{alt}\">",
+                    escape_html_attribute(source_value)
+                )
+            } else if lower.starts_with("https://")
+                || lower.starts_with("http://")
+                || lower.starts_with("//")
             {
                 format!(
                     "<span class=\"mail-remote-image-blocked\" data-remote-src=\"{}\">[远程图片已阻止]</span>",
@@ -516,6 +634,40 @@ fn sanitize_html(input: &str) -> String {
         })
         .into_owned();
     html
+}
+
+fn decode_rfc2231_param(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"');
+    let Some((charset, rest)) = trimmed.split_once('\'') else {
+        return decode_encoded_words(trimmed);
+    };
+    let Some((_lang, encoded)) = rest.split_once('\'') else {
+        return decode_encoded_words(trimmed);
+    };
+    let bytes = encoded.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    decoded.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        decoded.push(bytes[i]);
+        i += 1;
+    }
+    decode_charset(
+        &decoded,
+        if charset.is_empty() {
+            None
+        } else {
+            Some(charset)
+        },
+    )
 }
 
 fn collect_part(
@@ -581,10 +733,14 @@ fn collect_part(
         .cloned()
         .unwrap_or_default();
     let (disposition, disposition_params) = parse_parameters(&disposition_value);
-    let filename = disposition_params
-        .get("filename")
-        .or_else(|| content_type_params.get("name"))
-        .map(String::as_str);
+    let decoded_rfc2231 = disposition_params
+        .get("filename*")
+        .or_else(|| content_type_params.get("name*"))
+        .map(|raw| decode_rfc2231_param(raw));
+    let filename = decoded_rfc2231
+        .as_deref()
+        .or_else(|| disposition_params.get("filename").map(String::as_str))
+        .or_else(|| content_type_params.get("name").map(String::as_str));
     let is_attachment = disposition == "attachment" || filename.is_some();
     if !is_attachment && content_type == "text/plain" {
         let decoded = decode_body(&part.headers, &part.body);
@@ -857,5 +1013,24 @@ mod tests {
             "解析分片数应被 {MAX_MIME_PARTS} 限制，实际 {parsed_parts}"
         );
         assert!(parsed_parts > 0, "截断后仍应保留前若干个分片");
+    }
+
+    #[test]
+    fn sanitize_html_blocks_nested_scripts_unquoted_js_and_event_handlers() {
+        let malicious = concat!(
+            r#"<scr<script>ipt>alert(1)</scr</script>ipt>"#,
+            r#"<a href=javascript:alert(1)>click</a>"#,
+            r#"<div/onclick=alert(2)>hi</div>"#,
+            r#"<img src="https://evil.example/a.png" onerror="alert(3)">"#,
+            r#"<base href="https://evil.example/">"#,
+        );
+        let cleaned = sanitize_html(malicious);
+        let lower = cleaned.to_ascii_lowercase();
+        assert!(!lower.contains("<script"));
+        assert!(!lower.contains("javascript:"));
+        assert!(!lower.contains("onclick"));
+        assert!(!lower.contains("onerror"));
+        assert!(!lower.contains("<base"));
+        assert!(cleaned.contains("data-remote-src=\"https://evil.example/a.png\""));
     }
 }

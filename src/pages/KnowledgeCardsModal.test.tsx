@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { command } from "../lib/backend";
 import type { KnowledgeCard } from "../types";
-import { AllKnowledgeCardsModal } from "./KnowledgePage";
+import { AllKnowledgeCardsModal } from "../components/AllKnowledgeCardsModal";
 
 vi.mock("../lib/backend", () => ({ command: vi.fn(), inTauri: () => false }));
 vi.mock("../lib/confirm", () => ({ confirmDelete: vi.fn(async () => true) }));

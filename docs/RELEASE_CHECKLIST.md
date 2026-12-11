@@ -11,7 +11,7 @@
 - [ ] `package-lock.json` 存在；
 - [ ] `src-tauri/Cargo.lock` 存在；
 - [ ] `pdfjs-dist` 锁定为 `6.2.108`；
-- [ ] migration 001–038 全部存在并注册；
+- [ ] migration 001–040 全部存在并注册；
 - [ ] 发布源码不包含用户数据库、邮箱授权码、OAuth token、私钥或 `.env` 敏感内容；
 - [ ] 当前 README / docs 与实际功能一致。
 - [ ] 邮件远程图片默认阻止，用户可单封临时显示或在设置中显式开启；

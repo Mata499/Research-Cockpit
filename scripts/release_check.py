@@ -36,7 +36,6 @@ require("src-tauri/src/services/credential_store.rs")
 require("scripts/validate_project.py")
 require("scripts/build_windows_release.ps1")
 require("scripts/run_e1_validation.ps1")
-require("scripts/cleanup_legacy_docs.ps1")
 require("scripts/audit_query_plans.py")
 require("scripts/run_v1_1_release_validation.ps1")
 require("scripts/verify_release_artifacts.py")
@@ -68,12 +67,13 @@ CURRENT_DOCUMENTS = [
 for document in CURRENT_DOCUMENTS:
     require(document)
 
-legacy_root_markdown = sorted(path.name for path in ROOT.glob("*.md") if path.name != "README.md")
+ROOT_MARKDOWN = {"README.md", "CHANGELOG.md"}
+legacy_root_markdown = sorted(path.name for path in ROOT.glob("*.md") if path.name not in ROOT_MARKDOWN)
 if legacy_root_markdown:
     errors.append(
         "项目根目录仍包含版本遗留 Markdown："
         + ", ".join(legacy_root_markdown)
-        + "。请先运行 scripts\\cleanup_legacy_docs.ps1 -Mode Archive"
+        + "。请先移出或归档这些遗留文档"
     )
 
 versions: dict[str, str] = {}

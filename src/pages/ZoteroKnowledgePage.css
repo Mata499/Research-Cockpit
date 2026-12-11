@@ -43,8 +43,10 @@
 .zotero-detail-line p { margin: 3px 0; overflow-wrap: anywhere; }
 .zotero-tags { display: flex; gap: 6px; flex-wrap: wrap; margin: 16px 0; }
 .zotero-tags span { padding: 3px 8px; border-radius: 99px; background: var(--surface-blue); font-size: .8em; }
-.zotero-detail-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
+.zotero-detail-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 10px; }
 .zotero-detail-actions .button { text-align: left; }
+.zotero-cite-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 14px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); }
+.zotero-cite-bar .zotero-muted { margin-right: 4px; }
 .zotero-abstract { font-size: 1em; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
 .zotero-empty { padding: 28px 15px; color: var(--muted); font-size: .93em; text-align: center; }
 .zotero-footnote { flex: 0 0 auto; font-size: .86em; color: var(--muted); margin: 10px 0 0; }

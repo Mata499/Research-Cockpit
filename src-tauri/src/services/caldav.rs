@@ -350,6 +350,7 @@ fn beijing_time(raw: &str, name: &str) -> Result<(String, bool), String> {
 fn parse_ics(body: &str, calendar_url: &str) -> Result<(Vec<RemoteEvent>, usize), String> {
     let mut events = Vec::new();
     let mut inside = false;
+    let mut nested_depth = 0usize;
     let mut event_kind = "";
     let mut fields: Vec<String> = Vec::new();
     let mut skipped_recurring = 0;
@@ -359,12 +360,23 @@ fn parse_ics(body: &str, calendar_url: &str) -> Result<(Vec<RemoteEvent>, usize)
                 return Err("日程 iCalendar 嵌套结构错误".into());
             }
             inside = true;
+            nested_depth = 0;
             event_kind = if line == "BEGIN:VTODO" {
                 "VTODO"
             } else {
                 "VEVENT"
             };
             fields.clear();
+            continue;
+        }
+        if inside && line.starts_with("BEGIN:") {
+            nested_depth += 1;
+            continue;
+        }
+        if inside && nested_depth > 0 {
+            if line.starts_with("END:") {
+                nested_depth -= 1;
+            }
             continue;
         }
         if line == "END:VEVENT" || line == "END:VTODO" {
@@ -463,6 +475,27 @@ fn parse_ics(body: &str, calendar_url: &str) -> Result<(Vec<RemoteEvent>, usize)
     Ok((events, skipped_recurring))
 }
 
+async fn read_bounded_utf8(
+    mut response: reqwest::Response,
+    too_large_error: &str,
+    utf8_error: &str,
+) -> Result<String, String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+    {
+        return Err(too_large_error.into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            return Err(too_large_error.into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|_| utf8_error.into())
+}
+
 async fn request(
     client: &Client,
     method: &str,
@@ -488,26 +521,13 @@ async fn request(
         return Err("QQ 日历认证失败或 CalDAV 未启用，请检查授权码及账户设置".into());
     }
     if !response.status().is_success() {
-        eprintln!("[QQ-CALDAV-DIAG-1013] stage={} status={} path_depth={} path_is_calendar={} redirected={}",
-            method_name, response.status().as_u16(), url.path_segments().map(|s| s.count()).unwrap_or(0),
-            url.path().ends_with("/calendar/"), response.url().path() != url.path());
         return Err(format!(
             "QQ 日历 {method_name} {} 返回 HTTP {}",
             url.path(),
             response.status().as_u16()
         ));
     }
-    if response
-        .content_length()
-        .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
-    {
-        return Err("QQ 日历响应超过大小限制".into());
-    }
-    let bytes = response.bytes().await.map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_RESPONSE_BYTES {
-        return Err("QQ 日历响应超过大小限制".into());
-    }
-    String::from_utf8(bytes.to_vec()).map_err(|_| "QQ 日历响应非 UTF-8".into())
+    read_bounded_utf8(response, "QQ 日历响应超过大小限制", "QQ 日历响应非 UTF-8").await
 }
 
 fn http_client() -> Result<Client, String> {
@@ -652,25 +672,12 @@ async fn request_ics(
         return Err("QQ 日历日程资源认证失败".into());
     }
     if !response.status().is_success() {
-        eprintln!("[QQ-CALDAV-DIAG-1013] GET status={} path_depth={} path_ics={} redirected={} final_status={}",
-            response.status().as_u16(), url.path_segments().map(|s| s.count()).unwrap_or(0),
-            url.path().ends_with(".ics"), response.url().path() != url.path(), response.status().as_u16());
         return Err(format!(
             "QQ 日程资源 GET 返回 HTTP {}",
             response.status().as_u16()
         ));
     }
-    if response
-        .content_length()
-        .is_some_and(|n| n > MAX_RESPONSE_BYTES as u64)
-    {
-        return Err("QQ 日程资源体积过大".into());
-    }
-    let bytes = response.bytes().await.map_err(|e| e.to_string())?;
-    if bytes.len() > MAX_RESPONSE_BYTES {
-        return Err("QQ 日程资源体积过大".into());
-    }
-    String::from_utf8(bytes.to_vec()).map_err(|_| "QQ 日程资源编码非 UTF-8".into())
+    read_bounded_utf8(response, "QQ 日程资源体积过大", "QQ 日程资源编码非 UTF-8").await
 }
 
 // CalDAV multiget accepts resource URI paths in DAV:href. Using the full
@@ -711,30 +718,12 @@ fn read_report(
     let mut recurring = 0;
     let mut ical_count = 0;
     let mut task_count = 0;
-    // Aggregate only non-sensitive shape/count data, never content, dates, or IDs.
-    let mut raw_event_markers = 0usize;
-    let mut parsed_before_filter = 0usize;
-    let mut data_without_newline = 0usize;
-    let mut literal_escaped_newline = 0usize;
-    let mut normalized_rows = 0usize;
     for row in rows {
         if row.calendar_data.trim().is_empty() {
             continue;
         }
         ical_count += 1;
-        raw_event_markers += row.calendar_data.matches("BEGIN:VEVENT").count();
         task_count += row.calendar_data.matches("BEGIN:VTODO").count();
-        if !row.calendar_data.contains('\n') && !row.calendar_data.contains('\r') {
-            data_without_newline += 1;
-        }
-        if row.calendar_data.contains(r"\nBEGIN:") || row.calendar_data.contains(r"\r\nBEGIN:") {
-            literal_escaped_newline += 1;
-        }
-        if !row.calendar_data.contains('\n')
-            && normalized_ics_body(&row.calendar_data).contains('\n')
-        {
-            normalized_rows += 1;
-        }
         let (mut parsed, skipped) = parse_ics(&row.calendar_data, calendar.as_str())?;
         let href = if row.href.is_empty() {
             String::new()
@@ -745,7 +734,6 @@ fn read_report(
             event.resource_href = href.clone();
             event.etag = row.etag.trim().to_string();
         }
-        parsed_before_filter += parsed.len();
         recurring += skipped;
         events.extend(
             parsed
@@ -753,11 +741,6 @@ fn read_report(
                 .filter(|event| within_window(event, from, to)),
         );
     }
-    eprintln!(
-        "[QQ-CALDAV-PARSE-1013] query rows={} data_rows={} vevent_markers={} vtodo_markers={} parsed={} kept={} recurrence_skipped={} no_linebreak={} escaped_break_rows={} normalized_rows={}",
-        response_count, ical_count, raw_event_markers, task_count, parsed_before_filter,
-        events.len(), recurring, data_without_newline, literal_escaped_newline, normalized_rows,
-    );
     Ok((events, recurring, response_count, ical_count, task_count))
 }
 
@@ -766,10 +749,6 @@ pub async fn fetch_selected(
     password: &str,
     selected_urls: &[String],
 ) -> Result<FetchResult, String> {
-    eprintln!(
-        "[QQ-CALDAV-DIAG-1013] fetch-selected calendars={}",
-        selected_urls.len()
-    );
     let client = http_client()?;
     let mut calendars = Vec::new();
     let mut seen = HashSet::new();
@@ -817,10 +796,6 @@ pub async fn fetch_selected(
     let mut details: Vec<String> = Vec::new();
     let mut total_fallback_resources = 0usize;
     for calendar in calendars {
-        eprintln!(
-            "[QQ-CALDAV-DIAG-1013] calendar-begin path_depth={}",
-            calendar.path_segments().map(|s| s.count()).unwrap_or(0)
-        );
         // First try the existing RFC 4791 request; some providers return a
         // successful but empty 207 when expansion/time-range is unsupported.
         let mut xml = match request(
@@ -927,15 +902,6 @@ pub async fn fetch_selected(
                 .filter(|url| url != &calendar && !url.path().ends_with('/'))
                 .collect();
             stages.push_str(&format!("，资源探测:{}项", resources.len()));
-            eprintln!(
-                "[QQ-CALDAV-DIAG-1013] fallback resources={} ics_urls={} on_calendar_host={}",
-                resources.len(),
-                resources
-                    .iter()
-                    .filter(|u| u.path().ends_with(".ics"))
-                    .count(),
-                resources.iter().all(|u| u.host_str() == Some("dav.qq.com"))
-            );
             if resources.len() > MAX_FALLBACK_OBJECTS {
                 return Err(format!(
                     "QQ 日历单个集合返回 {} 个资源，超出兼容读取上限 {}；未替换本地缓存",
@@ -960,19 +926,9 @@ pub async fn fetch_selected(
             let mut consecutive_not_found = 0usize;
             for batch in resources.chunks(MULTIGET_BATCH_SIZE) {
                 let mut fetched_in_batch: HashSet<Url> = HashSet::new();
-                let mut multiget_data_rows = 0usize;
-                let mut multiget_vevent_markers = 0usize;
-                let mut multiget_vtodo_markers = 0usize;
-                let mut multiget_parsed = 0usize;
-                let mut multiget_kept = 0usize;
-                let mut multiget_no_linebreak = 0usize;
-                let mut multiget_escaped_newlines = 0usize;
-                let mut multiget_normalized_rows = 0usize;
                 let xml = multiget_body(batch);
                 match request(&client, "REPORT", &calendar, username, password, "1", &xml).await {
                     Ok(body) => {
-                        eprintln!("[QQ-CALDAV-DIAG-1013] multiget http-success response_bytes={} batch={}",
-                            body.len(), batch.len());
                         // Some servers reply with 207 but omit calendar-data.
                         // Treat those as not loaded, and try individual GET.
                         if let Ok(rows) = parse_multistatus(&body) {
@@ -986,26 +942,6 @@ pub async fn fetch_selected(
                                 {
                                     continue;
                                 }
-                                multiget_data_rows += 1;
-                                multiget_vevent_markers +=
-                                    row.calendar_data.matches("BEGIN:VEVENT").count();
-                                multiget_vtodo_markers +=
-                                    row.calendar_data.matches("BEGIN:VTODO").count();
-                                if !row.calendar_data.contains('\n')
-                                    && !row.calendar_data.contains('\r')
-                                {
-                                    multiget_no_linebreak += 1;
-                                }
-                                if row.calendar_data.contains(r"\nBEGIN:")
-                                    || row.calendar_data.contains(r"\r\nBEGIN:")
-                                {
-                                    multiget_escaped_newlines += 1;
-                                }
-                                if !row.calendar_data.contains('\n')
-                                    && normalized_ics_body(&row.calendar_data).contains('\n')
-                                {
-                                    multiget_normalized_rows += 1;
-                                }
                                 todos += row.calendar_data.matches("BEGIN:VTODO").count();
                                 let (mut parsed, recurrent) =
                                     parse_ics(&row.calendar_data, calendar.as_str())?;
@@ -1013,11 +949,6 @@ pub async fn fetch_selected(
                                     event.resource_href = object_url.to_string();
                                     event.etag = row.etag.trim().to_string();
                                 }
-                                multiget_parsed += parsed.len();
-                                multiget_kept += parsed
-                                    .iter()
-                                    .filter(|event| within_window(event, from, to))
-                                    .count();
                                 skipped += recurrent;
                                 events.extend(
                                     parsed
@@ -1033,19 +964,9 @@ pub async fn fetch_selected(
                     Err(error)
                         if ["HTTP 400", "HTTP 404", "HTTP 405", "HTTP 415", "HTTP 501"]
                             .iter()
-                            .any(|status| error.contains(status)) =>
-                    {
-                        eprintln!(
-                            "[QQ-CALDAV-DIAG-1013] multiget unsupported or missing; trying GET"
-                        );
-                    }
+                            .any(|status| error.contains(status)) => {}
                     Err(error) => return Err(error),
                 }
-                eprintln!(
-                    "[QQ-CALDAV-PARSE-1013] multiget batch={} data_rows={} vevent_markers={} vtodo_markers={} parsed={} kept={} no_linebreak={} escaped_break_rows={} normalized_rows={}",
-                    batch.len(), multiget_data_rows, multiget_vevent_markers, multiget_vtodo_markers,
-                    multiget_parsed, multiget_kept, multiget_no_linebreak, multiget_escaped_newlines, multiget_normalized_rows,
-                );
                 for resource in batch {
                     if fetched_in_batch.contains(resource) {
                         continue;
@@ -1075,7 +996,6 @@ pub async fn fetch_selected(
                             if error.contains("GET 返回 HTTP 404")
                                 || error.contains("GET 返回 HTTP 410") =>
                         {
-                            eprintln!("[QQ-CALDAV-DIAG-1013] GET not-found handled by fallback");
                             not_found += 1;
                             consecutive_not_found += 1;
                             result.incomplete = true;
@@ -1086,12 +1006,7 @@ pub async fn fetch_selected(
                                 ));
                             }
                         }
-                        Err(error) => {
-                            eprintln!(
-                                "[QQ-CALDAV-DIAG-1013] GET failed with unhandled error category"
-                            );
-                            return Err(error);
-                        }
+                        Err(error) => return Err(error),
                     }
                 }
             }
@@ -1380,10 +1295,21 @@ fn write_properties(fields: &WriteFields) -> Result<Vec<String>, String> {
     let start = NaiveDateTime::parse_from_str(&fields.start_at, "%Y-%m-%dT%H:%M:%S")
         .map_err(|_| "开始时间格式无效")?;
     let (start_line, end_line) = if fields.all_day {
-        let next = start.date().succ_opt().ok_or("全天日程日期越界")?;
+        let end_date = fields
+            .end_at
+            .as_deref()
+            .and_then(|value| NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S").ok())
+            .map(|dt| dt.date())
+            .filter(|date| *date > start.date())
+            .unwrap_or_else(|| start.date().succ_opt().unwrap_or(start.date()));
+        let end_date = if end_date <= start.date() {
+            start.date().succ_opt().ok_or("全天日程日期越界")?
+        } else {
+            end_date
+        };
         (
             format!("DTSTART;VALUE=DATE:{}", start.format("%Y%m%d")),
-            format!("DTEND;VALUE=DATE:{}", next.format("%Y%m%d")),
+            format!("DTEND;VALUE=DATE:{}", end_date.format("%Y%m%d")),
         )
     } else {
         let end = NaiveDateTime::parse_from_str(
@@ -1406,24 +1332,6 @@ fn write_properties(fields: &WriteFields) -> Result<Vec<String>, String> {
         format!("DESCRIPTION:{}", ics_escape(&fields.notes)),
         format!("DTSTAMP:{}", Utc::now().format("%Y%m%dT%H%M%SZ")),
     ])
-}
-
-fn create_ics(uid: &str, fields: &WriteFields) -> Result<String, String> {
-    let mut lines = vec![
-        "BEGIN:VCALENDAR".to_string(),
-        "VERSION:2.0".into(),
-        "PRODID:-//G Research Cockpit//QQ CalDAV//CN".into(),
-        "BEGIN:VEVENT".into(),
-        format!("UID:{uid}"),
-    ];
-    lines.extend(write_properties(fields)?);
-    lines.extend(["END:VEVENT".into(), "END:VCALENDAR".into()]);
-    Ok(lines
-        .iter()
-        .map(|line| folded_line(line))
-        .collect::<Vec<_>>()
-        .join("\r\n")
-        + "\r\n")
 }
 
 fn update_ics(original: &str, expected_uid: &str, fields: &WriteFields) -> Result<String, String> {
@@ -1874,10 +1782,6 @@ async fn fetch_for_write(
     if !report_body.is_empty() && !report_etag.is_empty() {
         return Ok((report_body, report_etag));
     }
-    eprintln!(
-        "[QQ-CALDAV-WRITE] multiget incomplete; content_present={} etag_present={}; trying collection-query",
-        !report_body.is_empty(), !report_etag.is_empty(),
-    );
 
     // A normal calendar-query can return the authoritative ICS and ETag even
     // when calendar-multiget returns empty properties and resource GET is 404.
@@ -1902,7 +1806,6 @@ async fn fetch_for_write(
                     // version from another request is unsafe if it changed.
                     let live_etag = row.etag.trim().to_string();
                     if !live_etag.is_empty() {
-                        eprintln!("[QQ-CALDAV-WRITE] collection-query recovered body and etag");
                         return Ok((row.calendar_data, live_etag));
                     }
                     // Do not guess from the cached ETag. The caller verifies
@@ -1910,27 +1813,17 @@ async fn fetch_for_write(
                     if let Some(live_etag) =
                         resource_etag_for_write(client, username, password, resource).await
                     {
-                        eprintln!("[QQ-CALDAV-WRITE] collection-query recovered body; resource properties provided etag");
                         return Ok((row.calendar_data, live_etag));
                     }
-                    eprintln!("[QQ-CALDAV-WRITE] collection-query body present but no etag");
-                } else {
-                    eprintln!("[QQ-CALDAV-WRITE] collection-query matched href but body invalid");
                 }
-            } else {
-                eprintln!("[QQ-CALDAV-WRITE] collection-query did not include exact href");
             }
         }
         Err(error)
             if ["HTTP 400", "HTTP 404", "HTTP 405", "HTTP 415", "HTTP 501"]
                 .iter()
-                .any(|status| error.contains(status)) =>
-        {
-            eprintln!("[QQ-CALDAV-WRITE] collection-query unsupported; trying GET");
-        }
+                .any(|status| error.contains(status)) => {}
         Err(error) => return Err(error),
     }
-    eprintln!("[QQ-CALDAV-WRITE] collection-query could not recover resource; trying GET");
 
     // A single-resource GET is already used for QQ's normal read fallback.
     // For guarded writes, also extract the ETag from the HTTP response.
@@ -1951,12 +1844,6 @@ async fn fetch_for_write(
             status.as_u16(),
         ));
     }
-    if response
-        .content_length()
-        .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
-    {
-        return Err("QQ 日程内容过大，为安全起见未写入".into());
-    }
     let get_etag = response
         .headers()
         .get(header::ETAG)
@@ -1964,28 +1851,27 @@ async fn fetch_for_write(
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
-    let bytes = response.bytes().await.map_err(|error| error.to_string())?;
-    if bytes.len() > MAX_RESPONSE_BYTES {
-        return Err("QQ 日程内容过大，为安全起见未写入".into());
-    }
-    let get_body =
-        String::from_utf8(bytes.to_vec()).map_err(|_| "QQ 日程内容编码非 UTF-8，已停止写入")?;
+    let get_body = read_bounded_utf8(
+        response,
+        "QQ 日程内容过大，为安全起见未写入",
+        "QQ 日程内容编码非 UTF-8，已停止写入",
+    )
+    .await?;
     if !valid_write_ics(&get_body) {
         return Err("QQ 日程单条 GET 没有返回完整的 VCALENDAR，已停止写入".into());
     }
-    let (current_etag, etag_source) = if !get_etag.is_empty() {
-        (get_etag, "GET")
+    let current_etag = if !get_etag.is_empty() {
+        get_etag
     } else if let Some(etag) = resource_etag_for_write(client, username, password, resource).await {
-        (etag, "PROPFIND_or_HEAD")
+        etag
     } else {
         // The REPORT ETag is only used conditionally with If-Match, never
         // written without a remote version precondition.
-        (report_etag, "REPORT")
+        report_etag
     };
     if current_etag.is_empty() {
         return Err("QQ 的 REPORT、GET 和 PROPFIND/HEAD 都没有提供 ETag；为避免覆盖其他设备修改，已停止写入".into());
     }
-    eprintln!("[QQ-CALDAV-WRITE] compatible GET used; etag_source={etag_source}");
     Ok((get_body, current_etag))
 }
 
@@ -2025,32 +1911,6 @@ async fn send_write(
         301 | 302 | 307 | 308 => Err("QQ 日历写入请求发生重定向，为避免凭据泄漏已停止".into()),
         _ => Err(format!("QQ 日历写入请求返回 HTTP {status}，本地数据未修改")),
     }
-}
-
-pub async fn create_remote(
-    username: &str,
-    password: &str,
-    calendar_url: &str,
-    fields: &WriteFields,
-) -> Result<(), String> {
-    let calendar = safe_qq_url(QQ_CALDAV, calendar_url)?;
-    if !calendar.path().ends_with('/') {
-        return Err("日历集合路径必须以 / 结束".into());
-    }
-    let uid = format!("{}@g-research-cockpit", uuid::Uuid::new_v4());
-    let resource = safe_qq_url(calendar.as_str(), &format!("{uid}.ics"))?;
-    let body = create_ics(&uid, fields)?;
-    let client = writable_http_client()?;
-    send_write(
-        &client,
-        Method::PUT,
-        &resource,
-        username,
-        password,
-        None,
-        Some(body),
-    )
-    .await
 }
 
 pub async fn edit_remote(
@@ -2137,10 +1997,12 @@ mod write_tests {
         }
     }
     #[test]
-    fn create_valid_ics_and_beijing_utc_conversion() {
-        let ics = create_ics("abc@grc", &sample()).unwrap();
-        assert!(ics.contains("DTSTART:20261013T010000Z"));
-        let (events, _) = parse_ics(&ics, QQ_CALDAV).unwrap();
+    fn parse_ics_ignores_nested_valarm_properties() {
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:ev-valarm\r\nSUMMARY:组会\r\nDESCRIPTION:真实描述\r\nDTSTART:20261013T010000Z\r\nDTEND:20261013T020000Z\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nSUMMARY:闹钟标题\r\nDESCRIPTION:闹钟描述\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let (events, _) = parse_ics(ics, QQ_CALDAV).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].title, "组会");
+        assert_eq!(events[0].notes, "真实描述");
         assert_eq!(events[0].start_at, "2026-10-13T09:00:00");
     }
     #[test]

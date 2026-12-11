@@ -55,7 +55,7 @@ function escapeHtml(value: string) {
     .replaceAll("'", "&#39;");
 }
 
-export function plainTextToComposeHtml(value: string) {
+function plainTextToComposeHtml(value: string) {
   if (!value) return "";
   return escapeHtml(value).replace(/\r\n?|\n/g, "<br>");
 }
@@ -76,8 +76,12 @@ const ALLOWED_COMPOSE_TAGS = new Set([
   "PRE", "CODE",
 ]);
 
+const DROPPED_COMPOSE_TAGS = new Set([
+  "SCRIPT", "STYLE", "NOSCRIPT", "IFRAME", "OBJECT", "EMBED", "SVG", "HEAD", "META", "LINK",
+]);
+
 const SAFE_LINK_SCHEME = /^(https?:\/\/|mailto:)/i;
-const SAFE_IMAGE_SOURCE = /^(data:image\/|cid:|https?:\/\/)/i;
+const SAFE_IMAGE_SOURCE = /^(data:image\/(?:png|jpeg|jpg|gif|webp);base64,|cid:|https?:\/\/)/i;
 const TABLE_SPAN = /^[1-9][0-9]?$/;
 
 function sanitizeComposeHtml(value: string) {
@@ -85,6 +89,11 @@ function sanitizeComposeHtml(value: string) {
   const documentValue = new DOMParser().parseFromString(value, "text/html");
 
   const cleanNode = (node: Element) => {
+    if (DROPPED_COMPOSE_TAGS.has(node.tagName)) {
+      node.remove();
+      return;
+    }
+
     Array.from(node.children).forEach((child) => cleanNode(child));
 
     if (node.tagName === "BLOCKQUOTE") {
@@ -256,8 +265,9 @@ export function MailRichTextEditor({ initialHtml, initialText, disabled = false,
   const emitChange = useCallback(() => {
     const editor = editorRef.current;
     if (!editor) return;
+    // Sanitize the serialized output without reassigning editor.innerHTML during typing,
+    // which would reset the contentEditable caret to the start of the editor.
     const html = sanitizeComposeHtml(editor.innerHTML);
-    if (html !== editor.innerHTML) editor.innerHTML = html;
     onChange({ html, text: editor.innerText.replace(/\u00a0/g, " ") });
     refreshToolbar();
   }, [onChange, refreshToolbar]);

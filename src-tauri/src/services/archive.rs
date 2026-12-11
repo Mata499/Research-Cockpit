@@ -46,10 +46,12 @@ pub fn extract_archive(
     }
 }
 
-pub fn extract_zip(
+fn extract_zip(
     archive_path: &Path,
     destination_dir: &Path,
 ) -> Result<ArchiveExtractReport, String> {
+    use std::io::Read;
+
     if archive_kind(archive_path)? != ArchiveKind::Zip {
         return Err("该压缩文件不是 ZIP 格式".into());
     }
@@ -64,9 +66,10 @@ pub fn extract_zip(
     let mut file_count = 0usize;
     let mut directory_count = 0usize;
     let mut renamed_conflicts = 0usize;
+    let mut extracted_total = 0_u64;
 
     for index in 0..archive.len() {
-        let mut entry = archive
+        let entry = archive
             .by_index(index)
             .map_err(|error| format!("读取 ZIP 条目失败：{error}"))?;
         let relative = safe_zip_entry_path(&entry)?;
@@ -96,11 +99,22 @@ pub fn extract_zip(
         if output_path != target {
             renamed_conflicts += 1;
         }
+        let remaining_total = MAX_ARCHIVE_UNCOMPRESSED_BYTES.saturating_sub(extracted_total);
+        let entry_limit = MAX_ARCHIVE_ENTRY_BYTES.min(remaining_total);
         let output = File::create(&output_path)
             .map_err(|error| format!("创建解压文件失败（{}）：{error}", output_path.display()))?;
         let mut writer = BufWriter::new(output);
-        io::copy(&mut entry, &mut writer)
+        let mut bounded = entry.take(entry_limit.saturating_add(1));
+        let copied = io::copy(&mut bounded, &mut writer)
             .map_err(|error| format!("写入解压文件失败（{}）：{error}", output_path.display()))?;
+        if copied > entry_limit {
+            drop(writer);
+            let _ = fs::remove_file(&output_path);
+            return Err("ZIP 条目实际解压大小超过安全上限".into());
+        }
+        extracted_total = extracted_total
+            .checked_add(copied)
+            .ok_or_else(|| "ZIP 解压大小溢出".to_string())?;
         writer
             .flush()
             .map_err(|error| format!("提交解压文件失败（{}）：{error}", output_path.display()))?;
@@ -156,13 +170,30 @@ fn extract_with_external_tool(
         .unwrap_or(destination_dir);
     let staging = StagingDirectory::create(staging_parent)?;
     let output_argument = format!("-o{}", staging.path().to_string_lossy());
-    let output = external_process::hidden_command(&extractor)
+    let mut command = external_process::hidden_command(&extractor);
+    command
         .arg("x")
-        .arg(archive_path)
         .arg(output_argument)
-        .args(["-y", "-aoa", "-bd", "-bso0", "-bsp0", "-bb0", "-sccUTF-8"])
-        .output()
-        .map_err(|error| format!("启动 7-Zip 解压失败：{error}"))?;
+        .args([
+            "-y",
+            "-aoa",
+            "-bd",
+            "-bso0",
+            "-bsp0",
+            "-bb0",
+            "-sccUTF-8",
+            "-p-",
+            "--",
+        ])
+        .arg(archive_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let output = external_process::output_with_timeout(
+        command,
+        std::time::Duration::from_secs(180),
+        "7-Zip 解压",
+    )?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if detail.is_empty() {
@@ -228,12 +259,19 @@ impl Drop for StagingDirectory {
 }
 
 fn validate_external_archive(extractor: &Path, archive_path: &Path) -> Result<(), String> {
-    let output = external_process::hidden_command(extractor)
+    let mut command = external_process::hidden_command(extractor);
+    command
         .arg("l")
-        .args(["-slt", "-ba", "-sccUTF-8"])
+        .args(["-slt", "-ba", "-sccUTF-8", "-p-", "--"])
         .arg(archive_path)
-        .output()
-        .map_err(|error| format!("检查压缩文件失败：{error}"))?;
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let output = external_process::output_with_timeout(
+        command,
+        std::time::Duration::from_secs(60),
+        "7-Zip 压缩包检查",
+    )?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if detail.is_empty() {
@@ -325,7 +363,7 @@ fn validate_staging_tree(root: &Path) -> Result<(), String> {
         }
         let metadata = fs::symlink_metadata(entry.path())
             .map_err(|error| format!("检查解压条目失败：{error}"))?;
-        if metadata.file_type().is_symlink() || metadata_is_reparse_point(&metadata) {
+        if crate::services::storage::is_link_like_metadata(&metadata) {
             return Err(format!("解压结果包含链接条目：{}", entry.path().display()));
         }
         if metadata.is_file() {
@@ -344,19 +382,6 @@ fn validate_staging_tree(root: &Path) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-#[cfg(windows)]
-fn metadata_is_reparse_point(metadata: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(not(windows))]
-fn metadata_is_reparse_point(_metadata: &fs::Metadata) -> bool {
-    false
 }
 
 fn merge_staging_tree(

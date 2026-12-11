@@ -2,6 +2,7 @@ pub mod calendar_sync;
 pub mod competitions;
 pub mod files;
 pub mod knowledge;
+pub mod locate;
 pub mod mail;
 pub mod mail_compose;
 pub mod pdf_reader;

@@ -165,193 +165,68 @@ fn run_migrations(connection: &mut Connection) -> AppResult<()> {
         ));
     }
 
-    let has_search_v2: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=2",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(err)?;
-    if has_search_v2 == 0 {
-        run_migration_tx(connection, MIGRATION_002)?;
-    }
-    let has_data_safety_v3: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=3",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(err)?;
-    if has_data_safety_v3 == 0 {
-        run_migration_tx(connection, MIGRATION_003)?;
-    }
-    let has_core_workflow_v4: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=4",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(err)?;
-    if has_core_workflow_v4 == 0 {
-        run_migration_tx(connection, MIGRATION_004)?;
-    }
-    let has_literature_metadata_v5: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=5",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(err)?;
-    if has_literature_metadata_v5 == 0 {
-        run_migration_tx(connection, MIGRATION_005)?;
-    }
-    let has_literature_folders_v6: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=6",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(err)?;
-    if has_literature_folders_v6 == 0 {
-        run_migration_tx(connection, MIGRATION_006)?;
-    }
-    let has_literature_authors_v7: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=7",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(err)?;
-    if has_literature_authors_v7 == 0 {
-        run_migration_tx(connection, MIGRATION_007)?;
-    }
-    let has_quick_capture_inbox_v8: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=8",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(err)?;
-    if has_quick_capture_inbox_v8 == 0 {
-        connection.execute_batch(MIGRATION_008).map_err(err)?;
-    }
-    let has_unified_todo_v9: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=9",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(err)?;
-    if has_unified_todo_v9 == 0 {
-        connection.execute_batch(MIGRATION_009).map_err(err)?;
-    }
-    let has_physical_storage_v10: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=10",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(err)?;
-    if has_physical_storage_v10 == 0 {
-        connection.execute_batch(MIGRATION_010).map_err(err)?;
-    }
-    let has_stage_bcd_v11: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=11",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(err)?;
-    if has_stage_bcd_v11 == 0 {
-        connection.execute_batch(MIGRATION_011).map_err(err)?;
-    }
-    let has_mail_manager_v12: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=12",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(err)?;
-    if has_mail_manager_v12 == 0 {
-        connection.execute_batch(MIGRATION_012).map_err(err)?;
-    }
-    let has_mail_receive_v13: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=13",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(err)?;
-    if has_mail_receive_v13 == 0 {
-        connection.execute_batch(MIGRATION_013).map_err(err)?;
-    }
-    let has_mail_sync_v14: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=14",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(err)?;
-    if has_mail_sync_v14 == 0 {
-        connection.execute_batch(MIGRATION_014).map_err(err)?;
-    }
-    let has_pdf_reader_v15: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=15",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(err)?;
-    if has_pdf_reader_v15 == 0 {
-        connection.execute_batch(MIGRATION_015).map_err(err)?;
-    }
-    let has_project_file_folders_v16: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=16",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(err)?;
-    if has_project_file_folders_v16 == 0 {
-        run_migration_tx(connection, MIGRATION_016)?;
-    }
-    for (version, migration) in [
-        (17, MIGRATION_017),
-        (18, MIGRATION_018),
-        (19, MIGRATION_019),
-        (20, MIGRATION_020),
-        (21, MIGRATION_021),
-        (22, MIGRATION_022),
-        (23, MIGRATION_023),
-        (24, MIGRATION_024),
-        (25, MIGRATION_025),
-        (26, MIGRATION_026),
-        (27, MIGRATION_027),
-        (28, MIGRATION_028),
-        (29, MIGRATION_029),
-        (30, MIGRATION_030),
-        (31, MIGRATION_031),
-        (32, MIGRATION_032),
-        (33, MIGRATION_033),
-        (34, MIGRATION_034),
-        (35, MIGRATION_035),
-        (36, MIGRATION_036),
-        (37, MIGRATION_037),
-        (38, MIGRATION_038),
-        (39, MIGRATION_039),
-        (40, MIGRATION_040),
+    for (version, migration, self_transactional) in [
+        (2, MIGRATION_002, false),
+        (3, MIGRATION_003, false),
+        (4, MIGRATION_004, false),
+        (5, MIGRATION_005, false),
+        (6, MIGRATION_006, false),
+        (7, MIGRATION_007, false),
+        (8, MIGRATION_008, true),
+        (9, MIGRATION_009, true),
+        (10, MIGRATION_010, true),
+        (11, MIGRATION_011, true),
+        (12, MIGRATION_012, true),
+        (13, MIGRATION_013, true),
+        (14, MIGRATION_014, true),
+        (15, MIGRATION_015, true),
+        (16, MIGRATION_016, false),
+        (17, MIGRATION_017, false),
+        (18, MIGRATION_018, false),
+        (19, MIGRATION_019, false),
+        (20, MIGRATION_020, false),
+        (21, MIGRATION_021, false),
+        (22, MIGRATION_022, false),
+        (23, MIGRATION_023, false),
+        (24, MIGRATION_024, true),
+        (25, MIGRATION_025, false),
+        (26, MIGRATION_026, false),
+        (27, MIGRATION_027, false),
+        (28, MIGRATION_028, false),
+        (29, MIGRATION_029, false),
+        (30, MIGRATION_030, false),
+        (31, MIGRATION_031, false),
+        (32, MIGRATION_032, false),
+        (33, MIGRATION_033, false),
+        (34, MIGRATION_034, false),
+        (35, MIGRATION_035, false),
+        (36, MIGRATION_036, false),
+        (37, MIGRATION_037, false),
+        (38, MIGRATION_038, false),
+        (39, MIGRATION_039, false),
+        (40, MIGRATION_040, false),
     ] {
         if !migration_applied(connection, version)? {
-            if version == 24 {
+            if self_transactional {
                 connection.execute_batch(migration).map_err(err)?;
             } else {
-                let transaction = connection.transaction().map_err(err)?;
-                transaction.execute_batch(migration).map_err(err)?;
-                transaction.commit().map_err(err)?;
+                run_migration_tx(connection, migration)?;
             }
         }
     }
     Ok(())
+}
+
+/// Escape `%`, `_`, and `\` for SQLite `LIKE ... ESCAPE '\'` clauses.
+pub fn escape_like(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
 }
 
 #[cfg(test)]
@@ -577,5 +452,10 @@ mod tests {
         assert!(!todo_columns.contains(&"source".to_string()));
         assert!(!todo_columns.contains(&"plan_date".to_string()));
         assert!(todo_columns.contains(&"updated_at".to_string()));
+    }
+
+    #[test]
+    fn escapes_like_wildcards_and_escape_char() {
+        assert_eq!(escape_like(r"100%_test\path"), r"100\%\_test\\path");
     }
 }

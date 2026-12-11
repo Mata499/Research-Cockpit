@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
+import { LoaderCircle, RefreshCw } from "lucide-react";
 import { Route, Routes } from "react-router";
 import { AppLayout } from "./components/AppLayout";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
@@ -58,28 +59,48 @@ function LazyPage({ children }: { children: ReactNode }) {
 export default function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
   const [error, setError] = useState("");
-  useEffect(() => {
+  const loadBootstrap = useCallback(() => {
     if (!inTauri()) {
       setError("浏览器预览只能检查前端布局。完整数据功能请运行 npm run tauri:dev。");
       return;
     }
+    setError("");
     void command<BootstrapState>("bootstrap_get")
       .then(setBootstrap)
       .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
   }, []);
 
+  useEffect(() => {
+    loadBootstrap();
+  }, [loadBootstrap]);
+
   let content: ReactNode;
   if (error && !bootstrap) {
     content = (
-      <main className="startup-error">
-        <h1>G Research Cockpit</h1>
-        <p>{error}</p>
+      <main className="startup-error" data-tauri-drag-region>
+        <section className="startup-card" data-tauri-drag-region="false">
+          <div className="startup-card__brand" aria-hidden="true">G</div>
+          <h1>G Research Cockpit</h1>
+          <p role="alert">{error}</p>
+          {inTauri() ? (
+            <button type="button" className="button" onClick={loadBootstrap}>
+              <RefreshCw size={15} />重试初始化
+            </button>
+          ) : null}
+        </section>
       </main>
     );
   } else if (!bootstrap) {
     content = (
-      <main className="startup-error">
-        <p>正在初始化本地数据库…</p>
+      <main className="startup-error" data-tauri-drag-region>
+        <section className="startup-card" data-tauri-drag-region="false">
+          <div className="startup-card__brand" aria-hidden="true">G</div>
+          <h1>G Research Cockpit</h1>
+          <div className="startup-card__status" role="status" aria-live="polite">
+            <LoaderCircle className="spin" size={16} />
+            <span>正在初始化本地数据库…</span>
+          </div>
+        </section>
       </main>
     );
   } else if (!bootstrap.configured) {

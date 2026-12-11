@@ -99,13 +99,13 @@ pub fn projects_list(
     let pool = state.pool();
     let connection = pool.get().map_err(|error| error.to_string())?;
     let (offset, limit) = clamp_page(args.offset, args.limit);
-    let query = args.query.unwrap_or_default();
+    let query = crate::db::escape_like(&args.query.unwrap_or_default());
     let status = args.status.unwrap_or_default();
     let stage = args.stage.unwrap_or_default();
     let priority = args.priority.unwrap_or(0);
     let end_before = args.end_before.unwrap_or_default();
     let blocked_only = bool_i64(args.blocked_only);
-    let where_sql = "WHERE (?1='' OR p.name LIKE '%'||?1||'%' OR p.description LIKE '%'||?1||'%')
+    let where_sql = "WHERE (?1='' OR p.name LIKE '%'||?1||'%' ESCAPE '\\' OR p.description LIKE '%'||?1||'%' ESCAPE '\\')
         AND (?2='' OR p.status=?2)
         AND (?3=0 OR p.blocked_count>0)
         AND (?4='' OR EXISTS(SELECT 1 FROM project_stages s2 WHERE s2.project_id=p.id AND s2.name=?4))
@@ -308,17 +308,17 @@ pub fn project_update(state: State<'_, AppState>, input: ProjectUpdateInput) -> 
 
     let pool = state.pool();
     let mut connection = pool.get().map_err(|error| error.to_string())?;
-    let (start_date, old_storage_name): (String, String) = connection
+    let (start_date, old_name, old_storage_name): (String, String, String) = connection
         .query_row(
-            "SELECT COALESCE(start_date,substr(created_at,1,10)),storage_name FROM projects WHERE id=?1",
+            "SELECT COALESCE(start_date,substr(created_at,1,10)),name,storage_name FROM projects WHERE id=?1",
             params![input.id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "项目不存在".to_string())?;
     let old_storage_name = if old_storage_name.trim().is_empty() {
-        workspace::project_storage_name(name, &input.id)?
+        workspace::project_storage_name(&old_name, &input.id)?
     } else {
         old_storage_name
     };
@@ -384,13 +384,13 @@ pub fn project_update(state: State<'_, AppState>, input: ProjectUpdateInput) -> 
             let new_slash = format!("{}/", new_prefix.trim_end_matches('/'));
             transaction
                 .execute(
-                    "UPDATE managed_files SET relative_path=?2 || substr(relative_path,length(?1)+1),updated_at=datetime('now') WHERE project_id=?3 AND relative_path LIKE ?1 || '%'",
+                    "UPDATE managed_files SET relative_path=?2 || substr(relative_path,length(?1)+1),updated_at=datetime('now') WHERE project_id=?3 AND substr(relative_path,1,length(?1))=?1",
                     params![old_slash, new_slash, input.id],
                 )
                 .map_err(|error| error.to_string())?;
             transaction
                 .execute(
-                    "UPDATE file_versions SET relative_path=?2 || substr(relative_path,length(?1)+1) WHERE file_id IN (SELECT id FROM managed_files WHERE project_id=?3) AND relative_path LIKE ?1 || '%'",
+                    "UPDATE file_versions SET relative_path=?2 || substr(relative_path,length(?1)+1) WHERE file_id IN (SELECT id FROM managed_files WHERE project_id=?3) AND substr(relative_path,1,length(?1))=?1",
                     params![old_slash, new_slash, input.id],
                 )
                 .map_err(|error| error.to_string())?;
@@ -749,8 +749,13 @@ pub fn tasks_list(
                  OR (?3='__unassigned__' AND stage_id IS NULL)
                  OR stage_id=?3
                )
-               AND (?4='' OR title LIKE '%'||?4||'%')",
-            params![args.project_id, status, stage_id, query],
+               AND (?4='' OR title LIKE '%'||?4||'%' ESCAPE '\\')",
+            params![
+                args.project_id,
+                status,
+                stage_id,
+                crate::db::escape_like(&query)
+            ],
             |row| row.get(0),
         )
         .map_err(|error| error.to_string())?;
@@ -770,7 +775,7 @@ pub fn tasks_list(
                    OR (?3='__unassigned__' AND t.stage_id IS NULL)
                    OR t.stage_id=?3
                  )
-                 AND (?4='' OR t.title LIKE '%'||?4||'%')
+                 AND (?4='' OR t.title LIKE '%'||?4||'%' ESCAPE '\\')
                ORDER BY CASE t.status
                     WHEN 'blocked' THEN 0
                     WHEN 'in_progress' THEN 1
@@ -783,7 +788,14 @@ pub fn tasks_list(
     let mut statement = connection.prepare(sql).map_err(|error| error.to_string())?;
     let items = statement
         .query_map(
-            params![args.project_id, status, stage_id, query, limit, offset],
+            params![
+                args.project_id,
+                status,
+                stage_id,
+                crate::db::escape_like(&query),
+                limit,
+                offset
+            ],
             map_task,
         )
         .map_err(|error| error.to_string())?
@@ -821,7 +833,10 @@ fn validate_task_write_fields(title: &str, importance: &str, weight: f64) -> Res
     Ok(())
 }
 
-fn ensure_project_mutable(connection: &Connection, project_id: &str) -> Result<(), String> {
+pub(crate) fn ensure_project_mutable(
+    connection: &Connection,
+    project_id: &str,
+) -> Result<(), String> {
     let status: Option<String> = connection
         .query_row(
             "SELECT status FROM projects WHERE id=?1",
@@ -1399,7 +1414,7 @@ fn query_tasks(
              FROM tasks t
              LEFT JOIN project_stages ps ON ps.id=t.stage_id
              WHERE t.project_id=?1 AND (?2='' OR t.status=?2)
-               AND (?3='' OR t.title LIKE '%'||?3||'%')
+               AND (?3='' OR t.title LIKE '%'||?3||'%' ESCAPE '\\')
                AND t.status NOT IN ('completed','cancelled')
              ORDER BY CASE WHEN t.status='blocked' THEN 0 ELSE 1 END,
                       CASE WHEN t.due_at IS NULL THEN 1 ELSE 0 END,
@@ -1407,9 +1422,10 @@ fn query_tasks(
              LIMIT ?4",
         )
         .map_err(|error| error.to_string())?;
+    let escaped_query = crate::db::escape_like(query.unwrap_or(""));
     let rows = statement
         .query_map(
-            params![project_id, status.unwrap_or(""), query.unwrap_or(""), limit],
+            params![project_id, status.unwrap_or(""), escaped_query, limit],
             map_task,
         )
         .map_err(|error| error.to_string())?;
@@ -1436,7 +1452,7 @@ pub(crate) fn repair_cached_project_progress(pool: &DbPool) -> Result<(), String
         .map_err(|error| error.to_string())
 }
 
-fn recompute_project(connection: &Connection, project_id: &str) -> Result<(), String> {
+pub(crate) fn recompute_project(connection: &Connection, project_id: &str) -> Result<(), String> {
     let stages = {
         let mut statement = connection
             .prepare("SELECT id,weight FROM project_stages WHERE project_id=?1 ORDER BY position")

@@ -1,6 +1,5 @@
 //! Zotero 10 local API integration (read-only). No direct access to Zotero's SQLite DB.
-use crate::state::AppState;
-use chrono::Utc;
+use crate::{services::timezone, state::AppState};
 use reqwest::Client;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -266,7 +265,7 @@ pub async fn zotero_refresh(state: State<'_, AppState>) -> Result<ZoteroSnapshot
     let snapshot = ZoteroSnapshot {
         connected: true,
         server_id: Some(server_id.clone()),
-        synced_at: Some(Utc::now().to_rfc3339()),
+        synced_at: Some(timezone::rfc3339()),
         collections: collections_raw
             .iter()
             .filter_map(extract_collection)
@@ -274,8 +273,9 @@ pub async fn zotero_refresh(state: State<'_, AppState>) -> Result<ZoteroSnapshot
         items: items_raw.iter().filter_map(extract_item).collect(),
     };
     // Only commit after both endpoints are fully downloaded and validated.
-    {
-        let pool = state.pool();
+    let pool = state.pool();
+    let snapshot_for_db = snapshot.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         let mut connection = pool.get().map_err(|error| error.to_string())?;
         let transaction = connection
             .transaction()
@@ -289,9 +289,10 @@ pub async fn zotero_refresh(state: State<'_, AppState>) -> Result<ZoteroSnapshot
              synced_at=excluded.synced_at",
                 params![
                     server_id,
-                    serde_json::to_string(&snapshot.collections).map_err(|e| e.to_string())?,
-                    serde_json::to_string(&snapshot.items).map_err(|e| e.to_string())?,
-                    snapshot.synced_at.as_deref().unwrap_or("")
+                    serde_json::to_string(&snapshot_for_db.collections)
+                        .map_err(|e| e.to_string())?,
+                    serde_json::to_string(&snapshot_for_db.items).map_err(|e| e.to_string())?,
+                    snapshot_for_db.synced_at.as_deref().unwrap_or("")
                 ],
             )
             .map_err(|error| error.to_string())?;
@@ -303,7 +304,10 @@ pub async fn zotero_refresh(state: State<'_, AppState>) -> Result<ZoteroSnapshot
             )
             .map_err(|error| error.to_string())?;
         transaction.commit().map_err(|error| error.to_string())?;
-    }
+        Ok(())
+    })
+    .await
+    .map_err(|error| format!("保存 Zotero 缓存后台任务异常：{error}"))??;
     Ok(snapshot)
 }
 

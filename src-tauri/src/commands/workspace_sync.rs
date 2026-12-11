@@ -5,8 +5,8 @@ use tauri::State;
 pub async fn personal_workspace_sync(state: State<'_, AppState>) -> Result<i64, String> {
     let state = (*state).clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let root = state.data_root();
-        let pool = state.pool();
+        let _operation = state.operation_guard();
+        let (root, pool) = state.workspace_snapshot();
         workspace_file_sync::sync_personal_workspace(&root, &pool)
             .map(workspace_file_sync::WorkspaceSyncReport::total_changes)
     })
@@ -21,8 +21,8 @@ pub async fn competition_workspace_sync(
 ) -> Result<i64, String> {
     let state = (*state).clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let root = state.data_root();
-        let pool = state.pool();
+        let _operation = state.operation_guard();
+        let (root, pool) = state.workspace_snapshot();
         workspace_file_sync::sync_competition_workspace(&root, &pool, &competition_id)
             .map(workspace_file_sync::WorkspaceSyncReport::total_changes)
     })

@@ -1,12 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
-import { BookOpen, ExternalLink, FileText, Folder, FolderOpen, RefreshCw, Search, WifiOff } from "lucide-react";
+import { BookOpen, Check, Copy, ExternalLink, FileText, Folder, FolderOpen, Link2, RefreshCw, Search, WifiOff } from "lucide-react";
 import { PageHeader } from "../components/PageHeader";
 import { command } from "../lib/backend";
+import { formatZoteroCitation, type CitationFormat } from "../lib/citation";
+import { readableZoteroItem } from "../lib/zotero";
 import "./ZoteroKnowledgePage.css";
 import { ZoteroProjectAssociations } from "./ZoteroProjectLinks";
 
-const LazyKnowledgeCardsModal = lazy(() => import("./KnowledgePage").then((module) => ({
+const LazyKnowledgeCardsModal = lazy(() => import("../components/AllKnowledgeCardsModal").then((module) => ({
   default: module.AllKnowledgeCardsModal,
 })));
 
@@ -19,12 +21,6 @@ type Item = {
 type Snapshot = { connected: boolean; serverId: string | null; syncedAt: string | null; collections: Collection[]; items: Item[] };
 const emptySnapshot: Snapshot = { connected: false, serverId: null, syncedAt: null, collections: [], items: [] };
 const PAGE_SIZE = 70;
-
-function readableItem(item: Item) {
-  // An attached PDF is a child of the parent bibliography entry, not a second paper.
-  return item.itemType !== "note" && item.itemType !== "annotation" &&
-    (item.itemType !== "attachment" || !item.parentKey);
-}
 
 function buildTree(collections: Collection[]): Array<Collection & { depth: number }> {
   const byParent = new Map<string, Collection[]>();
@@ -51,6 +47,7 @@ function buildTree(collections: Collection[]): Array<Collection & { depth: numbe
 export function ZoteroKnowledgePage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedCardId = searchParams.get("card");
+  const requestedItemKey = searchParams.get("item");
   const [cardsOpen, setCardsOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<Snapshot>(emptySnapshot);
   const [busy, setBusy] = useState(false);
@@ -61,41 +58,70 @@ export function ZoteroKnowledgePage() {
   const [page, setPage] = useState(0);
   const [openError, setOpenError] = useState("");
   const [compactView, setCompactView] = useState<"list" | "details">("list");
+  const [linkedItemKeys, setLinkedItemKeys] = useState<Set<string>>(new Set());
+  const [copiedCitation, setCopiedCitation] = useState<CitationFormat | null>(null);
   const viewSwitchRef = useRef<HTMLDivElement>(null);
   const detailsHeadingRef = useRef<HTMLHeadingElement>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const refreshRequestRef = useRef(0);
 
-  const refresh = useCallback(async () => {
-    setBusy(true);
+  const loadLinkedKeys = useCallback(async () => {
     try {
-      const result = await command<Snapshot>("zotero_refresh");
-      setSnapshot(result);
-      setError("");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-      // A failed refresh intentionally leaves the last successful snapshot intact.
-    } finally {
-      setBusy(false);
+      const keys = await command<string[]>("zotero_all_linked_item_keys");
+      if (mountedRef.current && Array.isArray(keys)) {
+        setLinkedItemKeys(new Set(keys));
+      }
+    } catch {
+      // Keep previous linked set if Zotero library identity is not initialized yet.
     }
   }, []);
 
+  const refresh = useCallback(async () => {
+    const request = ++refreshRequestRef.current;
+    setBusy(true);
+    try {
+      const result = await command<Snapshot>("zotero_refresh");
+      if (!mountedRef.current || request !== refreshRequestRef.current) return;
+      setSnapshot(result);
+      setError("");
+      void loadLinkedKeys();
+    } catch (cause) {
+      if (!mountedRef.current || request !== refreshRequestRef.current) return;
+      setError(cause instanceof Error ? cause.message : String(cause));
+      // A failed refresh intentionally leaves the last successful snapshot intact.
+    } finally {
+      if (mountedRef.current && request === refreshRequestRef.current) setBusy(false);
+    }
+  }, [loadLinkedKeys]);
+
   useEffect(() => {
+    mountedRef.current = true;
     let active = true;
     void command<Snapshot>("zotero_cached").then((value) => {
       if (active) setSnapshot((previous) => previous.connected ? previous : value);
     }).catch((cause) => {
       if (active) setError(String(cause));
     });
+    void loadLinkedKeys();
     void refresh();
     const onFocus = () => { void refresh(); };
     window.addEventListener("focus", onFocus);
     // Local API polling only while GRC is running, once every 2 minutes.
     const interval = window.setInterval(() => { if (!document.hidden) void refresh(); }, 120_000);
-    return () => { active = false; window.removeEventListener("focus", onFocus); window.clearInterval(interval); };
-  }, [refresh]);
+    return () => {
+      active = false;
+      mountedRef.current = false;
+      refreshRequestRef.current += 1;
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      window.removeEventListener("focus", onFocus);
+      window.clearInterval(interval);
+    };
+  }, [loadLinkedKeys, refresh]);
 
   const tree = useMemo(() => buildTree(snapshot.collections), [snapshot.collections]);
   const linkedFolders = useMemo(() => {
-    if (folder === "all") return null;
+    if (folder === "all" || folder === "__linked__") return null;
     const keys = new Set([folder]);
     let changed = true;
     while (changed) {
@@ -109,21 +135,43 @@ export function ZoteroKnowledgePage() {
     return keys;
   }, [folder, snapshot.collections]);
 
+  const papers = useMemo(() => snapshot.items.filter(readableZoteroItem), [snapshot.items]);
+  const linkedPaperCount = useMemo(
+    () => papers.filter((item) => linkedItemKeys.has(item.key)).length,
+    [linkedItemKeys, papers],
+  );
+
   const visible = useMemo(() => {
     const search = query.trim().toLocaleLowerCase();
-    return snapshot.items.filter(readableItem).filter((item) => {
+    return papers.filter((item) => {
+      if (folder === "__linked__" && !linkedItemKeys.has(item.key)) return false;
       if (linkedFolders && !item.collectionKeys.some((key) => linkedFolders.has(key))) return false;
       if (!search) return true;
       return [item.title, item.authors.join(" "), item.doi, item.publication, item.tags.join(" ")]
         .some((value) => value.toLocaleLowerCase().includes(search));
     }).sort((a, b) => a.title.localeCompare(b.title, "zh-CN"));
-  }, [snapshot.items, linkedFolders, query]);
-
-  const papers = useMemo(() => snapshot.items.filter(readableItem), [snapshot.items]);
+  }, [folder, linkedFolders, linkedItemKeys, papers, query]);
   const totalPages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
   const pageIndex = Math.min(page, totalPages - 1);
   const currentItems = visible.slice(pageIndex * PAGE_SIZE, (pageIndex + 1) * PAGE_SIZE);
   const details = visible.find((item) => item.key === selected) ?? visible[0] ?? null;
+
+  useEffect(() => {
+    if (!requestedItemKey || !papers.length) return;
+    const sorted = [...papers].sort((a, b) => a.title.localeCompare(b.title, "zh-CN"));
+    const targetIndex = sorted.findIndex((item) => item.key === requestedItemKey);
+    if (targetIndex < 0) return;
+    setFolder("all");
+    setQuery("");
+    setPage(Math.floor(targetIndex / PAGE_SIZE));
+    setSelected(requestedItemKey);
+    setCompactView("details");
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      next.delete("item");
+      return next;
+    }, { replace: true });
+  }, [papers, requestedItemKey, setSearchParams]);
   useEffect(() => {
     if (compactView === "details" && viewSwitchRef.current?.getClientRects().length) {
       detailsHeadingRef.current?.focus({ preventScroll: true });
@@ -148,6 +196,22 @@ export function ZoteroKnowledgePage() {
     try { await command("zotero_open_item", { itemKey: key, openPdf, collectionKey }); }
     catch (cause) { setOpenError(cause instanceof Error ? cause.message : String(cause)); }
   }
+  async function copyCitation(item: Item, format: CitationFormat) {
+    setOpenError("");
+    try {
+      const citation = formatZoteroCitation(item, format);
+      await navigator.clipboard.writeText(citation);
+      setCopiedCitation(format);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopiedCitation(null);
+      }, 1800);
+    } catch (cause) {
+      setOpenError(cause instanceof Error ? cause.message : "复制引用失败");
+    }
+  }
+
   const changeFolder = (key: string) => { setFolder(key); setPage(0); setSelected(null); setCompactView("list"); };
   const closeCards = () => {
     setCardsOpen(false);
@@ -188,6 +252,9 @@ export function ZoteroKnowledgePage() {
           <button type="button" className={`zotero-folder ${folder === "all" ? "is-active" : ""}`} onClick={() => changeFolder("all") }>
             <BookOpen size={16} /> <span>全部条目</span> <small>{papers.length}</small>
           </button>
+          <button type="button" className={`zotero-folder ${folder === "__linked__" ? "is-active" : ""}`} onClick={() => changeFolder("__linked__")}>
+            <Link2 size={16} /> <span>已关联科研项目</span> <small>{linkedPaperCount}</small>
+          </button>
           {tree.map((item) => <button type="button" key={item.key}
             className={`zotero-folder ${folder === item.key ? "is-active" : ""}`}
             style={{ paddingLeft: `${14 + Math.min(7, item.depth) * 16}px` }}
@@ -222,7 +289,27 @@ export function ZoteroKnowledgePage() {
               <button type="button" className="button button--secondary" onClick={() => void openInZotero(details.key, false)}><ExternalLink size={15} /> 在 Zotero 中定位</button>
               {pdfKey && <button type="button" className="button" onClick={() => void openInZotero(pdfKey, true)}><BookOpen size={15} /> Zotero 阅读 PDF</button>}
             </div>
-            <ZoteroProjectAssociations key={details.key} itemKey={details.key} />
+            <div className="zotero-cite-bar" role="group" aria-label="复制引用格式">
+              <span className="zotero-muted">复制引用</span>
+              {(
+                [
+                  ["gbt7714", "GB/T 7714"],
+                  ["bibtex", "BibTeX"],
+                  ["apa", "APA"],
+                ] as const
+              ).map(([format, label]) => (
+                <button
+                  key={format}
+                  type="button"
+                  className="button button--ghost button--small"
+                  onClick={() => void copyCitation(details, format)}
+                >
+                  {copiedCitation === format ? <Check size={13} /> : <Copy size={13} />}
+                  {copiedCitation === format ? "已复制" : label}
+                </button>
+              ))}
+            </div>
+            <ZoteroProjectAssociations key={details.key} itemKey={details.key} onChanged={() => void loadLinkedKeys()} />
             <h3>摘要</h3>
             <p className="zotero-abstract">{details.abstractText || "该条目暂未填写摘要，可在 Zotero 中补充。"}</p>
           </> : <div className="zotero-empty">选中文献后显示详情</div>}

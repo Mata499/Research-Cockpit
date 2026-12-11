@@ -32,7 +32,8 @@ function importanceLabel(value: Importance) {
 }
 
 export function TasksTab({ project, onChanged, focusTaskId }: TasksTabProps) {
-  const [data, setData] = useState<CursorPage<TaskItem> | null>(null);
+  const [loaded, setLoaded] = useState<{ projectId: string; data: CursorPage<TaskItem> } | null>(null);
+  const data = loaded?.projectId === project.id ? loaded.data : null;
   const [view, setView] = useState<"table" | "board">("table");
   const [stageFilter, setStageFilter] = useState("all");
   const [taskEditorOpen, setTaskEditorOpen] = useState(false);
@@ -42,6 +43,8 @@ export function TasksTab({ project, onChanged, focusTaskId }: TasksTabProps) {
   const [saving, setSaving] = useState(false);
   const [taskActionId, setTaskActionId] = useState<string | null>(null);
   const loadRequestRef = useRef(0);
+  const handledFocusRef = useRef(false);
+  const skipNextLoadRef = useRef(false);
   const canEdit = project.status === "active" || project.status === "paused";
   const emptyTaskForm = (): TaskFormState => ({
     title: "",
@@ -55,13 +58,40 @@ export function TasksTab({ project, onChanged, focusTaskId }: TasksTabProps) {
   const load = async () => {
     const requestId = ++loadRequestRef.current;
     try {
-      const result = await projectWorkspace.loadTasks(project.id, {
+      let result = await projectWorkspace.loadTasks(project.id, {
         page,
         pageSize,
         stageId: stageFilter === "all" ? null : stageFilter,
       });
       if (requestId !== loadRequestRef.current) return;
-      setData(result);
+      if (focusTaskId && !handledFocusRef.current) {
+        const currentResult = result;
+        let targetPage = page;
+        let targetFilter = stageFilter;
+        if (!result.items.some((task) => task.id === focusTaskId)) {
+          targetFilter = "all";
+          for (targetPage = 0; ; targetPage += 1) {
+            result = stageFilter === "all" && targetPage === page
+              ? currentResult
+              : await projectWorkspace.loadTasks(project.id, { page: targetPage, pageSize, stageId: null });
+            if (requestId !== loadRequestRef.current) return;
+            if (result.items.some((task) => task.id === focusTaskId)) break;
+            if (!result.items.length || (targetPage + 1) * pageSize >= result.total) {
+              setLoaded({ projectId: project.id, data: currentResult });
+              handledFocusRef.current = true;
+              setError("未找到要定位的任务，任务可能已删除或移至其他项目。");
+              return;
+            }
+          }
+        }
+        handledFocusRef.current = true;
+        if (targetPage !== page || targetFilter !== stageFilter) {
+          skipNextLoadRef.current = true;
+          setPage(targetPage);
+          setStageFilter(targetFilter);
+        }
+      }
+      setLoaded({ projectId: project.id, data: result });
       setError("");
     } catch (cause) {
       if (requestId !== loadRequestRef.current) return;
@@ -70,8 +100,17 @@ export function TasksTab({ project, onChanged, focusTaskId }: TasksTabProps) {
   };
 
   useEffect(() => {
+    handledFocusRef.current = false;
+  }, [project.id, focusTaskId]);
+
+  useEffect(() => {
+    if (skipNextLoadRef.current) {
+      skipNextLoadRef.current = false;
+      return;
+    }
     void load();
-  }, [project.id, page, stageFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { loadRequestRef.current += 1; };
+  }, [project.id, page, stageFilter, focusTaskId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (stageFilter !== "all" && stageFilter !== "__unassigned__" && !project.stages.some((stage) => stage.id === stageFilter)) {
@@ -209,7 +248,7 @@ export function TasksTab({ project, onChanged, focusTaskId }: TasksTabProps) {
 
   return (
     <div>
-      {error ? <ErrorNotice message={error} onRetry={() => void load()} /> : null}
+      {error ? <ErrorNotice message={error} onRetry={() => { handledFocusRef.current = false; void load(); }} /> : null}
       {!canEdit ? <p className="readonly-notice">项目已完成或取消。重新打开项目后才能修改任务和阶段。</p> : null}
       <div className="tab-toolbar">
         <div className="task-view-controls">

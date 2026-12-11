@@ -133,8 +133,16 @@ pub fn export_full_data(root: &Path, pool: &DbPool) -> Result<PathBuf, String> {
         "projects",
         "project_stages",
         "tasks",
+        "task_dependencies",
+        "daily_focus_tasks",
         "experiments",
+        "experiment_files",
+        "paper_chapters",
+        "paper_figures",
+        "paper_submissions",
+        "paper_revisions",
         "project_file_categories",
+        "project_file_folders",
         "project_competitions",
         "project_competition_files",
         "competition_file_folders",
@@ -145,13 +153,16 @@ pub fn export_full_data(root: &Path, pool: &DbPool) -> Result<PathBuf, String> {
         "personal_file_folders",
         "personal_files",
         "personal_file_versions",
+        "tags",
         "literature",
         "literature_folders",
         "literature_projects",
+        "literature_tags",
         "literature_reading_states",
         "literature_bookmarks",
         "literature_annotations",
         "knowledge_cards",
+        "knowledge_card_tags",
         "knowledge_card_projects",
         "project_zotero_items",
         "zotero_library_identity",
@@ -164,11 +175,15 @@ pub fn export_full_data(root: &Path, pool: &DbPool) -> Result<PathBuf, String> {
         "daily_reviews",
         "achievements",
         "countdowns",
+        "growth_events",
         "quick_captures",
+        "quick_capture_conversions",
         "mail_accounts",
         "mail_folders",
         "mail_messages",
         "mail_message_attachments",
+        "mail_compose_drafts",
+        "mail_compose_attachments",
         "mail_sync_runs",
         "mail_records",
         "mail_attachments",
@@ -364,7 +379,7 @@ pub fn export_project_report(
     ));
     body.push_str(&format!("<section><h2>项目概况</h2><p>{}</p><dl><dt>状态</dt><dd>{}</dd><dt>完成进度</dt><dd>{:.1}%</dd><dt>计划周期</dt><dd>{} — {}</dd></dl></section>",
         html_escape(project["description"].as_str().unwrap_or("")), html_escape(project["status"].as_str().unwrap_or("")),
-        project["progress"].as_f64().unwrap_or(0.0), project["startDate"].as_str().unwrap_or("未设置"), project["plannedEndDate"].as_str().unwrap_or("未设置")));
+        project["progress"].as_f64().unwrap_or(0.0), html_escape(project["startDate"].as_str().unwrap_or("未设置")), html_escape(project["plannedEndDate"].as_str().unwrap_or("未设置"))));
     body.push_str("<section><h2>阶段进展</h2><table><thead><tr><th>阶段</th><th>权重</th><th>进度</th></tr></thead><tbody>");
     for stage in &stages {
         body.push_str(&format!(
@@ -443,20 +458,33 @@ pub fn export_project_report(
     }
 }
 
+fn file_path_to_url(path: &Path) -> Result<String, String> {
+    let canonical = path.canonicalize().map_err(|error| error.to_string())?;
+    let raw = canonical.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    reqwest::Url::from_file_path(stripped)
+        .map(|url| url.to_string())
+        .map_err(|_| format!("无法将路径转换为文件 URL：{stripped}"))
+}
+
 fn print_html_to_pdf(html_path: &Path, pdf_path: &Path) -> Result<(), String> {
     let edge = find_edge().ok_or_else(|| "未找到 Microsoft Edge".to_string())?;
-    let canonical = html_path
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    let url = format!("file:///{}", canonical.to_string_lossy().replace('\\', "/"));
-    let output = external_process::hidden_command(edge)
+    let url = file_path_to_url(html_path)?;
+    let mut command = external_process::hidden_command(edge);
+    command
         .arg("--headless")
         .arg("--disable-gpu")
         .arg("--no-pdf-header-footer")
         .arg(format!("--print-to-pdf={}", pdf_path.to_string_lossy()))
         .arg(url)
-        .output()
-        .map_err(|error| error.to_string())?;
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let output = external_process::output_with_timeout(
+        command,
+        std::time::Duration::from_secs(60),
+        "HTML 导出 PDF",
+    )?;
     if !output.status.success() || !pdf_path.is_file() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }

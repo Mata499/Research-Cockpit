@@ -20,89 +20,37 @@ const MANAGED_DIRECTORIES: [&str; 8] = [
     "cache",
 ];
 
-#[derive(Debug, Clone)]
-struct MailCredentialBackup {
-    target: String,
-    username: String,
-    secret: Option<String>,
-}
-
-fn load_mail_credentials(pool: &DbPool) -> Result<Vec<MailCredentialBackup>, String> {
+fn load_credential_targets(pool: &DbPool) -> Result<Vec<String>, String> {
     let connection = pool.get().map_err(|error| error.to_string())?;
-    let table_exists: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='mail_accounts'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    if table_exists == 0 {
-        return Ok(Vec::new());
-    }
-    let mut statement = connection
-        .prepare("SELECT credential_target,username FROM mail_accounts")
-        .map_err(|error| error.to_string())?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(|error| error.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?;
-    rows.into_iter()
-        .map(|(target, username)| {
-            Ok(MailCredentialBackup {
-                secret: credential_store::read(&target)?,
-                target,
-                username,
-            })
-        })
-        .collect()
-}
-
-fn load_calendar_credentials(pool: &DbPool) -> Result<Vec<MailCredentialBackup>, String> {
-    let connection = pool.get().map_err(|e| e.to_string())?;
-    let mut statement = connection
-        .prepare("SELECT credential_target,email FROM caldav_accounts")
-        .map_err(|e| e.to_string())?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-    rows.into_iter()
-        .map(|(target, username)| {
-            Ok(MailCredentialBackup {
-                secret: credential_store::read(&target)?,
-                target,
-                username,
-            })
-        })
-        .collect()
-}
-
-fn delete_mail_credentials(credentials: &[MailCredentialBackup]) -> Result<(), String> {
-    let mut deleted: Vec<MailCredentialBackup> = Vec::new();
-    for credential in credentials {
-        if let Err(error) = credential_store::delete(&credential.target) {
-            for previous in deleted.into_iter().rev() {
-                if let Some(secret) = previous.secret.as_deref() {
-                    let _ = credential_store::write(&previous.target, &previous.username, secret);
-                }
-            }
-            return Err(format!("清理邮箱安全凭据失败：{error}"));
+    let mut targets = Vec::new();
+    for table in ["mail_accounts", "caldav_accounts"] {
+        let has_table: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                [table],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if has_table == 0 {
+            continue;
         }
-        deleted.push(credential.clone());
+        let mut statement = connection
+            .prepare(&format!("SELECT credential_target FROM {table}"))
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        targets.extend(rows);
     }
-    Ok(())
+    Ok(targets)
 }
 
-fn restore_mail_credentials(credentials: &[MailCredentialBackup]) {
-    for credential in credentials {
-        if let Some(secret) = credential.secret.as_deref() {
-            let _ = credential_store::write(&credential.target, &credential.username, secret);
+fn delete_credential_targets(targets: &[String]) {
+    for target in targets {
+        if !target.trim().is_empty() {
+            let _ = credential_store::delete(target);
         }
     }
 }
@@ -118,23 +66,14 @@ struct DataResetMarker {
     /// "moving"：文件正在搬入暂存区，崩溃应回滚；"completed"：数据库已清空，
     /// 崩溃应收尾删除暂存区。
     phase: String,
+    #[serde(default)]
+    credential_targets: Vec<String>,
 }
 
 pub fn delete_all_data(root: &Path, pool: &DbPool) -> Result<(), String> {
-    let mail_credentials = load_mail_credentials(pool)?;
-    let calendar_credentials = load_calendar_credentials(pool)?;
-    delete_mail_credentials(&mail_credentials)?;
-    if let Err(e) = delete_mail_credentials(&calendar_credentials) {
-        restore_mail_credentials(&mail_credentials);
-        restore_mail_credentials(&calendar_credentials);
-        return Err(e);
-    }
+    let credential_targets = load_credential_targets(pool)?;
     let staging = root.join(format!(".data-reset-{}", Uuid::new_v4()));
-    if let Err(error) = fs::create_dir_all(&staging) {
-        restore_mail_credentials(&mail_credentials);
-        restore_mail_credentials(&calendar_credentials);
-        return Err(error.to_string());
-    }
+    fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
     let marker_path = root.join(DATA_RESET_MARKER);
     let write_marker = |phase: &str| -> Result<(), String> {
         storage::atomic_write_json(
@@ -142,13 +81,12 @@ pub fn delete_all_data(root: &Path, pool: &DbPool) -> Result<(), String> {
             &DataResetMarker {
                 staging: storage::relative_string(root, &staging)?,
                 phase: phase.to_string(),
+                credential_targets: credential_targets.clone(),
             },
         )
     };
     if let Err(error) = write_marker("moving") {
         let _ = storage::remove_path(&staging);
-        restore_mail_credentials(&mail_credentials);
-        restore_mail_credentials(&calendar_credentials);
         return Err(format!("写入清空数据标记失败，操作未开始：{error}"));
     }
 
@@ -163,8 +101,6 @@ pub fn delete_all_data(root: &Path, pool: &DbPool) -> Result<(), String> {
             let rollback_error = rollback_directories(&moved, root).err();
             let _ = storage::remove_path(&staging);
             let _ = storage::remove_path(&marker_path);
-            restore_mail_credentials(&mail_credentials);
-            restore_mail_credentials(&calendar_credentials);
             return Err(match rollback_error {
                 Some(rollback) => format!(
                     "移动数据目录失败：{error}；回滚也失败：{rollback}。请不要继续操作，并检查 {}",
@@ -180,8 +116,6 @@ pub fn delete_all_data(root: &Path, pool: &DbPool) -> Result<(), String> {
         let rollback_error = rollback_directories(&moved, root).err();
         let _ = storage::remove_path(&staging);
         let _ = storage::remove_path(&marker_path);
-        restore_mail_credentials(&mail_credentials);
-        restore_mail_credentials(&calendar_credentials);
         return Err(match rollback_error {
             Some(rollback) => format!(
                 "数据库清空失败：{error}；文件目录回滚失败：{rollback}。请从删除前备份恢复。"
@@ -190,9 +124,10 @@ pub fn delete_all_data(root: &Path, pool: &DbPool) -> Result<(), String> {
         });
     }
 
-    // 数据库已经清空，先把阶段推进到 completed：万一接下来崩溃，启动时应当删除
-    // 暂存区而不是把文件回滚回来（那会留下"空数据库 + 一堆孤儿文件"）。
+    // 数据库已经清空，先把阶段推进到 completed，再清理 Windows 凭据：
+    // 这样在 moving 阶段崩溃回滚时不会永久丢失用户的邮箱与日历凭据。
     let _ = write_marker("completed");
+    delete_credential_targets(&credential_targets);
 
     crate::db::ensure_data_directories(root)?;
     if let Err(error) = storage::remove_path(&staging) {
@@ -218,6 +153,7 @@ pub fn recover_pending(root: &Path, pool: &DbPool) -> Result<(), String> {
         return Ok(());
     }
     if marker.phase == "completed" {
+        delete_credential_targets(&marker.credential_targets);
         let _ = storage::remove_path(&staging);
         let _ = storage::remove_path(&marker_path);
         return Ok(());

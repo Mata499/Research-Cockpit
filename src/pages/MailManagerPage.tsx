@@ -49,6 +49,7 @@ import { confirmDelete, requestConfirm } from "../lib/confirm";
 import { riskyAttachmentExtension } from "../lib/riskyAttachments";
 import { formatBeijingDateTime } from "../lib/timezone";
 import { mailHtmlDocument, mailHtmlHasRemoteImages } from "../lib/mailHtml";
+import { buildFolderLabels } from "../lib/folderTree";
 import { useUiStore } from "../store/ui";
 import type {
   CursorPage,
@@ -126,23 +127,6 @@ function providerUsesEmail(provider: MailProvider) {
   return provider !== "custom";
 }
 
-function personalFolderLabels(folders: PersonalFileFolder[]) {
-  const byId = new Map(folders.map((folder) => [folder.id, folder]));
-  const labels = new Map<string, string>();
-  const resolve = (folder: PersonalFileFolder, visiting = new Set<string>()): string => {
-    const existing = labels.get(folder.id);
-    if (existing) return existing;
-    if (visiting.has(folder.id)) return folder.name;
-    visiting.add(folder.id);
-    const parent = folder.parentId ? byId.get(folder.parentId) : undefined;
-    const label = parent ? `${resolve(parent, visiting)} / ${folder.name}` : folder.name;
-    labels.set(folder.id, label);
-    return label;
-  };
-  folders.forEach((folder) => resolve(folder));
-  return labels;
-}
-
 function statusLabel(account: MailAccount) {
   if (!account.enabled) return "已停用";
   if (account.syncStatus === "syncing") return `同步中 ${account.syncProgress}%`;
@@ -180,23 +164,14 @@ interface MailHtmlFrameProps {
   title: string;
 }
 
-function createMailFrameToken() {
-  const bytes = new Uint32Array(4);
-  crypto.getRandomValues(bytes);
-  return `grc_${Array.from(bytes, (value) => value.toString(36)).join("_")}`;
-}
-
 function MailHtmlFrame({ html, theme, allowRemoteImages, title }: MailHtmlFrameProps) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
   const frameCleanupRef = useRef<(() => void) | null>(null);
-  const tokenRef = useRef("");
   const [frameHeight, setFrameHeight] = useState(300);
-  if (!tokenRef.current) tokenRef.current = createMailFrameToken();
-  const resizeToken = tokenRef.current;
   const srcDoc = useMemo(
-    () => mailHtmlDocument(html, theme, allowRemoteImages, resizeToken),
-    [allowRemoteImages, html, resizeToken, theme],
+    () => mailHtmlDocument(html, theme, allowRemoteImages),
+    [allowRemoteImages, html, theme],
   );
 
   const clearFrameMeasurement = useCallback(() => {
@@ -609,7 +584,16 @@ export function MailManagerPage() {
   const aliveRef = useRef(true);
   const activeSyncTaskRef = useRef<{ accountId: string; taskId: string } | null>(null);
 
-  const personalFolderLabelMap = useMemo(() => personalFolderLabels(personalFolders), [personalFolders]);
+  const personalFolderLabelMap = useMemo(() => buildFolderLabels(personalFolders), [personalFolders]);
+  const threadRemoteImageIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of threadDetail?.messages ?? []) {
+      if (item.htmlBody && mailHtmlHasRemoteImages(item.htmlBody)) {
+        ids.add(item.message.id);
+      }
+    }
+    return ids;
+  }, [threadDetail]);
   const personalFolderOptions = useMemo(() => [...personalFolders].sort((left, right) => {
     const leftLabel = personalFolderLabelMap.get(left.id) ?? left.name;
     const rightLabel = personalFolderLabelMap.get(right.id) ?? right.name;
@@ -1282,10 +1266,10 @@ export function MailManagerPage() {
             sourceMessageId: mode === "new" ? null : source?.message.id ?? null,
           },
         });
-      if (!existingDraftId && mode === "forward" && detail?.attachments.length) {
+      if (!existingDraftId && mode === "forward" && source?.attachments.length) {
         const paths: string[] = [];
         let failed = 0;
-        for (const attachment of detail.attachments) {
+        for (const attachment of source.attachments) {
           try {
             paths.push(await command<string>("mail_attachment_download", { id: attachment.id }));
           } catch {
@@ -1576,7 +1560,7 @@ export function MailManagerPage() {
                     </div>
                     {item.attachments.length ? <div className="mail-attachment-list mail-thread-message-attachments">{item.attachments.map((attachment) => <div key={attachment.id}><span><strong>{attachment.displayName}</strong><small>{attachment.mimeType} · {(attachment.sizeBytes / 1024).toFixed(1)} KB{attachment.personalFileId ? " · 已保存到个人文件" : ""}</small></span><button className="icon-button" data-tooltip="下载到本地" onClick={() => void attachmentAction(attachment.id, "download")}><Download size={15} /></button>{attachment.personalFileId ? <button className="icon-button" data-tooltip="在个人文件中查看" onClick={() => navigate(`/personal-files?file=${encodeURIComponent(attachment.personalFileId ?? "")}`)}><CheckCircle2 size={15} /></button> : <button className="icon-button" data-tooltip="保存到个人文件" onClick={() => void openPersonalAttachmentSave(attachment.id, attachment.displayName)}><Folder size={15} /></button>}<button className="icon-button" data-tooltip="打开附件" onClick={() => void attachmentAction(attachment.id, "open", attachment.displayName)}><MailOpen size={15} /></button><button className="icon-button" data-tooltip="打开所在文件夹" onClick={() => void attachmentAction(attachment.id, "reveal")}><FolderOpen size={15} /></button></div>)}</div> : null}
                     {item.htmlBody ? <>
-                      {mailHtmlHasRemoteImages(item.htmlBody) && !settings?.allowRemoteImages && !remoteImageMessageIds.has(item.message.id) ? <div className="mail-remote-image-notice"><span><ShieldCheck size={14} />为保护隐私，远程图片已阻止。</span><button className="button button--secondary button--small" onClick={() => setRemoteImageMessageIds((current) => new Set(current).add(item.message.id))}>显示此邮件图片</button></div> : null}
+                      {threadRemoteImageIds.has(item.message.id) && !settings?.allowRemoteImages && !remoteImageMessageIds.has(item.message.id) ? <div className="mail-remote-image-notice"><span><ShieldCheck size={14} />为保护隐私，远程图片已阻止。</span><button className="button button--secondary button--small" onClick={() => setRemoteImageMessageIds((current) => new Set(current).add(item.message.id))}>显示此邮件图片</button></div> : null}
                       <MailHtmlFrame html={item.htmlBody} theme={theme} allowRemoteImages={settings?.allowRemoteImages === true || remoteImageMessageIds.has(item.message.id)} title={`邮件正文 ${index + 1}`} />
                     </> : <article className="mail-v2-body mail-thread-message-text-body" style={{ maxHeight: "none", overflow: "visible" }}>{item.textBody || "邮件正文为空。"}</article>}
                   </div> : null}

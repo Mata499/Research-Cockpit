@@ -11,7 +11,10 @@
 
 ```text
 README.md
+CHANGELOG.md
 ```
+
+`CHANGELOG.md` 持续记录各版本变更，与根 README 一起长期保留；阶段性 Hotfix 和临时验证报告仍按历史资料管理。
 
 根 README 只负责：
 
@@ -60,7 +63,7 @@ DOCUMENT_POLICY.md
 
 # 3. 历史资料
 
-旧 PRD、阶段交付说明、Hotfix、旧验证报告、历史源码归档和修改前快照已按用户要求清理。保留当前有效源码、用户与工程文档，以及本次最终维护报告。数据库 migration 001–038 是升级所需源码，必须完整保留。
+旧 PRD、阶段交付说明、Hotfix、旧验证报告、历史源码归档和修改前快照已按用户要求清理。保留当前有效源码、用户与工程文档，以及本次最终维护报告。数据库 migration 001–040 是升级所需源码，必须完整保留。
 
 ---
 
@@ -69,7 +72,7 @@ DOCUMENT_POLICY.md
 发生冲突时：
 
 ```text
-当前源码 + migration 001–038
+当前源码 + migration 001–040
         ↓
 USER_MANUAL / FEATURE_REFERENCE
         ↓
@@ -129,4 +132,4 @@ docs/IMPLEMENTATION_STATUS_CURRENT.md
 
 本次最终报告位于 `artifacts/release-1.1.1-20261019/`。旧归档和快照按用户要求删除；后续如需保留新的归档，应采用独立目录并明确日期与用途。常规源码快照继续排除根 `archive/`。
 
-当前迁移范围为 001–038，以 `src-tauri/src/db/mod.rs::LATEST_SCHEMA_VERSION` 与迁移目录为准。
+当前迁移范围为 001–040，以 `src-tauri/src/db/mod.rs::LATEST_SCHEMA_VERSION` 与迁移目录为准。

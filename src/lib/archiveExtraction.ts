@@ -44,7 +44,7 @@ function joinPath(parent: string, child: string) {
   return `${parent.replace(/[\\/]+$/, "")}${separator}${child}`;
 }
 
-export function defaultArchiveExtractionDirectory(archivePath: string) {
+function defaultArchiveExtractionDirectory(archivePath: string) {
   return joinPath(parentDirectoryOfPath(archivePath), archiveStemOfPath(archivePath));
 }
 

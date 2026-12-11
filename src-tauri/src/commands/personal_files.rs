@@ -816,33 +816,67 @@ fn personal_descendant_ids(
     Ok(ids)
 }
 
+fn personal_subtree_height(connection: &rusqlite::Connection, id: &str) -> Result<usize, String> {
+    let height: i64 = connection
+        .query_row(
+            "WITH RECURSIVE tree(id, depth) AS (
+               SELECT id, 1 FROM personal_file_folders WHERE id=?1
+               UNION ALL
+               SELECT f.id, t.depth + 1 FROM personal_file_folders f JOIN tree t ON f.parent_id=t.id
+               WHERE t.depth < 64
+             ) SELECT COALESCE(MAX(depth), 1) FROM tree",
+            params![id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(height.max(1) as usize)
+}
+
 #[tauri::command]
 pub fn personal_file_folder_move(
     state: State<'_, AppState>,
     input: FolderMoveInput,
 ) -> Result<(), String> {
     let _operation = state.operation_guard();
-    let root = state.data_root();
-    let pool = state.pool();
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    let context: Option<(Option<String>, String)> = connection
+    let (root, pool) = state.workspace_snapshot();
+    let mut connection = pool.get().map_err(|error| error.to_string())?;
+    let context: Option<(Option<String>, String, String)> = connection
         .query_row(
-            "SELECT parent_id,storage_name FROM personal_file_folders WHERE id=?1",
+            "SELECT parent_id,name,storage_name FROM personal_file_folders WHERE id=?1",
             params![&input.id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let (current_parent, storage_name) = context.ok_or_else(|| "个人文件夹不存在".to_string())?;
+    let (current_parent, folder_name, storage_name) =
+        context.ok_or_else(|| "个人文件夹不存在".to_string())?;
     if current_parent == input.target_parent_id {
         return Ok(());
     }
-    if let Some(target_parent_id) = input.target_parent_id.as_deref() {
+    let target_depth = if let Some(target_parent_id) = input.target_parent_id.as_deref() {
         let descendants = personal_descendant_ids(&connection, &input.id)?;
         if descendants.iter().any(|id| id == target_parent_id) {
             return Err("不能把文件夹移动到自身或其子文件夹中".into());
         }
         folder_path(&connection, &root, Some(target_parent_id))?;
+        folder_depth(&connection, Some(target_parent_id))?
+    } else {
+        0
+    };
+    let subtree_height = personal_subtree_height(&connection, &input.id)?;
+    if target_depth + subtree_height > 32 {
+        return Err("移动后文件夹层级将超过 32 层，无法移动".into());
+    }
+    let duplicate_name: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM personal_file_folders
+             WHERE parent_id IS ?1 AND name=?2 COLLATE NOCASE AND id<>?3",
+            params![input.target_parent_id.as_deref(), &folder_name, &input.id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if duplicate_name > 0 {
+        return Err("目标目录中已存在同名文件夹".into());
     }
     let source = folder_path(&connection, &root, Some(&input.id))?;
     let target_parent = folder_path(&connection, &root, input.target_parent_id.as_deref())?;
@@ -861,18 +895,38 @@ pub fn personal_file_folder_move(
         let rollback = path_operation::rollback(&root, &journal);
         return Err(path_operation_error("移动个人文件夹失败", error, rollback));
     }
-    let changed = connection.execute(
-        "UPDATE personal_file_folders SET parent_id=?2,updated_at=datetime('now') WHERE id=?1",
-        params![&input.id, input.target_parent_id.as_deref()],
-    );
-    if let Err(error) = changed {
+    let old_prefix = format!("{}/", journal.source_relative.trim_end_matches('/'));
+    let new_prefix = format!("{}/", journal.target_relative.trim_end_matches('/'));
+    let db_result = (|| -> Result<(), String> {
+        let transaction = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        transaction
+            .execute(
+                "UPDATE personal_file_folders SET parent_id=?2,updated_at=datetime('now') WHERE id=?1",
+                params![&input.id, input.target_parent_id.as_deref()],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction
+            .execute(
+                "UPDATE personal_files
+                 SET relative_path=?2 || substr(relative_path,length(?1)+1),
+                     updated_at=datetime('now')
+                 WHERE substr(relative_path,1,length(?1))=?1",
+                params![&old_prefix, &new_prefix],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction.commit().map_err(|error| error.to_string())
+    })();
+    if let Err(error) = db_result {
         let rollback = path_operation::rollback(&root, &journal);
         return Err(path_operation_error(
             "更新个人文件夹位置失败",
-            error.to_string(),
+            error,
             rollback,
         ));
     }
+    drop(connection);
     finish_path_operation(&pool, &root, &journal);
     Ok(())
 }
@@ -983,7 +1037,7 @@ pub fn personal_file_rename(
         .parent()
         .ok_or_else(|| "个人文件目录无效".to_string())?
         .join(&new_name);
-    if target.exists() {
+    if storage::target_conflicts(&source, &target) {
         return Err("当前目录中已存在同名文件".into());
     }
     let mut journal = path_operation::prepare(
@@ -1022,8 +1076,10 @@ pub fn personal_file_rename(
             rollback,
         ));
     }
+    let updated = query_personal_file(&connection, &input.id)?.0;
+    drop(connection);
     finish_path_operation(&pool, &root, &journal);
-    Ok(query_personal_file(&connection, &input.id)?.0)
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -1079,8 +1135,10 @@ pub fn personal_file_move(
             rollback,
         ));
     }
+    let updated = query_personal_file(&connection, &input.id)?.0;
+    drop(connection);
     finish_path_operation(&pool, &root, &journal);
-    Ok(query_personal_file(&connection, &input.id)?.0)
+    Ok(updated)
 }
 
 #[tauri::command]

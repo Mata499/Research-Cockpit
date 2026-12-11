@@ -124,6 +124,7 @@ try {
     $Ssl.WriteTimeout = $TimeoutMs
     $Ssl.AuthenticateAsClient($HostName)
     $Stream = $Ssl
+    $Capabilities.Clear()
   } else {
     throw '仅允许 TLS 或 STARTTLS 加密连接'
   }
@@ -147,7 +148,7 @@ try {
       }
     }
   }
-  if ($Capabilities | Where-Object { $_ -ieq 'LOGINDISABLED' }) {
+  if ($AuthType -ne 'oauth2' -and ($Capabilities | Where-Object { $_ -ieq 'LOGINDISABLED' })) {
     throw '服务器禁止密码 LOGIN，请使用 OAuth2 或客户端授权码'
   }
 
@@ -155,10 +156,19 @@ try {
     $AuthText = 'user=' + $Username + [char]1 + 'auth=Bearer ' + $Password + [char]1 + [char]1
     $Auth = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($AuthText))
     $Writer.WriteLine(('A011 AUTHENTICATE XOAUTH2 {0}' -f $Auth))
+    $LoginResponse = New-Object System.Collections.Generic.List[string]
+    while ($true) {
+      $Line = $Reader.ReadLine()
+      if ($null -eq $Line) { throw 'IMAP 服务器提前关闭连接' }
+      $LoginResponse.Add($Line) | Out-Null
+      if ($Line.StartsWith('+')) { $Writer.WriteLine(''); continue }
+      if ($Line.StartsWith('A011 ', [System.StringComparison]::OrdinalIgnoreCase)) { break }
+    }
+    $LoginResponse = $LoginResponse.ToArray()
   } else {
     $Writer.WriteLine(('A011 LOGIN {0} {1}' -f (Quote-Imap $Username), (Quote-Imap $Password)))
+    $LoginResponse = Read-TaggedResponse $Reader 'A011'
   }
-  $LoginResponse = Read-TaggedResponse $Reader 'A011'
   if (-not $LoginResponse[-1].StartsWith('A011 OK', [System.StringComparison]::OrdinalIgnoreCase)) {
     throw ('IMAP 身份验证失败：' + $LoginResponse[-1])
   }
@@ -235,7 +245,8 @@ pub fn probe(config: ImapProbeConfig) -> Result<ImapProbeResult, String> {
     let script_path = temporary_script_path();
     write_probe_script(&script_path)?;
     let started = Instant::now();
-    let output = external_process::hidden_powershell()
+    let mut command = external_process::hidden_powershell();
+    command
         .arg("-File")
         .arg(&script_path)
         .env("GRC_IMAP_HOST", &config.host)
@@ -246,10 +257,14 @@ pub fn probe(config: ImapProbeConfig) -> Result<ImapProbeResult, String> {
         .env("GRC_IMAP_AUTH_TYPE", &config.auth_type)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output();
+        .stderr(Stdio::piped());
+    let output = external_process::output_with_timeout(
+        command,
+        std::time::Duration::from_secs(45),
+        "IMAP 连接测试",
+    );
     let _ = fs::remove_file(&script_path);
-    let output = output.map_err(|error| format!("启动 IMAP 连接测试失败：{error}"))?;
+    let output = output?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if !output.status.success() {
@@ -258,7 +273,11 @@ pub fn probe(config: ImapProbeConfig) -> Result<ImapProbeResult, String> {
             .find(|line| !line.trim().is_empty())
             .unwrap_or("连接测试失败")
             .trim();
-        let sanitized = detail.replace(&config.password, "***");
+        let sanitized = if config.password.is_empty() {
+            detail.to_string()
+        } else {
+            detail.replace(&config.password, "***")
+        };
         return Err(friendly_probe_error(&sanitized));
     }
     let value: serde_json::Value =

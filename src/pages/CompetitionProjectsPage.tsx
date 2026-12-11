@@ -16,17 +16,23 @@ import {
   Pencil,
   Plus,
   Trash2,
-  UploadCloud,
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useSearchParams } from "react-router";
 import { EmptyState } from "../components/EmptyState";
 import { FileActionMenu, type FileActionMenuItem } from "../components/FileActionMenu";
+import {
+  FileBreadcrumbs,
+  FileDropOverlay,
+  FileVersionHistoryModal,
+  type BreadcrumbCrumb,
+} from "../components/FileBrowserParts";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
 import { Skeleton } from "../components/Skeleton";
 import { TransientNotice } from "../components/TransientNotice";
+import { useFileDropZone } from "../hooks/useFileDropZone";
 import { useFileKeyboardShortcuts } from "../hooks/useFileKeyboardShortcuts";
 import { command } from "../lib/backend";
 import {
@@ -36,8 +42,10 @@ import {
   isSupportedArchive,
 } from "../lib/archiveExtraction";
 import { requestConfirm } from "../lib/confirm";
+import { buildFolderChain, buildFolderLabels, folderDescendants } from "../lib/folderTree";
+import { formatBytes } from "../lib/format";
 import { NEW_FILE_TEMPLATES, type NewFileKind } from "../lib/newFileTemplates";
-import { selectDroppedFilePaths, subscribeFileDrop } from "../lib/pdfDrop";
+import { selectDroppedFilePaths } from "../lib/pdfDrop";
 import { formatBeijingDateTime } from "../lib/timezone";
 import type {
   CompetitionFileFolder,
@@ -48,73 +56,13 @@ import type {
   FileVersion,
 } from "../types";
 
-type FolderCrumb = { id: string; name: string };
-
-function buildCompetitionFolderCrumbs(folders: CompetitionFileFolder[], folderId: string | null) {
-  if (!folderId) return [] as FolderCrumb[];
-  const byId = new Map(folders.map((folder) => [folder.id, folder]));
-  const chain: FolderCrumb[] = [];
-  const seen = new Set<string>();
-  let cursor: string | null = folderId;
-  while (cursor && !seen.has(cursor)) {
-    seen.add(cursor);
-    const folder = byId.get(cursor);
-    if (!folder) break;
-    chain.unshift({ id: folder.id, name: folder.name });
-    cursor = folder.parentId;
-  }
-  return chain;
-}
 type RenameTarget = { kind: "folder" | "file" | "project"; id: string; name: string };
 type MoveTarget = { kind: "folder" | "file"; id: string; name: string };
 type BrowserTarget = MoveTarget;
 
-const formatBytes = (value: number) => {
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
-  return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`;
-};
-
 function baseName(name: string) {
   const index = name.lastIndexOf(".");
   return index > 0 ? name.slice(0, index) : name;
-}
-
-function buildFolderLabels(folders: CompetitionFileFolder[]) {
-  const byId = new Map(folders.map((folder) => [folder.id, folder]));
-  const labels = new Map<string, string>();
-  const resolve = (folder: CompetitionFileFolder, visiting = new Set<string>()): string => {
-    const cached = labels.get(folder.id);
-    if (cached) return cached;
-    if (visiting.has(folder.id)) return folder.name;
-    visiting.add(folder.id);
-    const parent = folder.parentId ? byId.get(folder.parentId) : undefined;
-    const label = parent ? `${resolve(parent, visiting)} / ${folder.name}` : folder.name;
-    labels.set(folder.id, label);
-    return label;
-  };
-  folders.forEach((folder) => resolve(folder));
-  return labels;
-}
-
-function folderDescendants(folders: CompetitionFileFolder[], rootId: string): Set<string> {
-  const children = new Map<string, string[]>();
-  for (const folder of folders) {
-    if (!folder.parentId) continue;
-    const ids = children.get(folder.parentId) ?? [];
-    ids.push(folder.id);
-    children.set(folder.parentId, ids);
-  }
-  const descendants = new Set<string>();
-  const queue = [...(children.get(rootId) ?? [])];
-  while (queue.length) {
-    const id = queue.shift();
-    if (!id || descendants.has(id)) continue;
-    descendants.add(id);
-    queue.push(...(children.get(id) ?? []));
-  }
-  return descendants;
 }
 
 export function CompetitionProjectsPage() {
@@ -123,7 +71,7 @@ export function CompetitionProjectsPage() {
   const requestedRole: CompetitionFileRole = searchParams.get("role") === "certificate" ? "certificate" : "code";
   const requestedFolderId = searchParams.get("folder");
   const requestedFileId = searchParams.get("file") ?? "";
-  const deepLinkFolderAppliedRef = useRef(false);
+  const appliedRequestedFolderRef = useRef<string | null>(null);
   const [items, setItems] = useState<CompetitionProject[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(requestedCompetitionId);
   const [loading, setLoading] = useState(true);
@@ -131,12 +79,11 @@ export function CompetitionProjectsPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [dragActive, setDragActive] = useState(false);
   const [activeRole, setActiveRole] = useState<CompetitionFileRole>(requestedRole);
   const [folders, setFolders] = useState<CompetitionFileFolder[]>([]);
   const [allFolders, setAllFolders] = useState<CompetitionFileFolder[]>([]);
   const [files, setFiles] = useState<CompetitionFileItem[]>([]);
-  const [crumbs, setCrumbs] = useState<FolderCrumb[]>([]);
+  const [crumbs, setCrumbs] = useState<BreadcrumbCrumb[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
   const [createName, setCreateName] = useState("");
   const [folderOpen, setFolderOpen] = useState(false);
@@ -159,6 +106,7 @@ export function CompetitionProjectsPage() {
   const [copyFile, setCopyFile] = useState<CompetitionFileItem | null>(null);
   const mountedRef = useRef(true);
   const requestRef = useRef(0);
+  const detailRequestRef = useRef(0);
   const lastAutoFileSyncAtRef = useRef(0);
   const selected = useMemo(() => items.find((item) => item.id === selectedId) ?? null, [items, selectedId]);
   const currentFolderId = activeRole === "code" ? crumbs.at(-1)?.id ?? null : null;
@@ -220,10 +168,12 @@ export function CompetitionProjectsPage() {
 
   const loadDetail = useCallback(async () => {
     const competitionId = selectedRef.current;
+    const detailRequestId = ++detailRequestRef.current;
     if (!competitionId) {
       setFolders([]);
       setAllFolders([]);
       setFiles([]);
+      setDetailLoading(false);
       return;
     }
     setDetailLoading(true);
@@ -239,14 +189,14 @@ export function CompetitionProjectsPage() {
         requests.push(command<CompetitionFileFolder[]>("competition_file_folders_all", { competitionId }));
       }
       const results = await Promise.all(requests);
-      if (!mountedRef.current || competitionId !== selectedRef.current || role !== roleRef.current || folderId !== (role === "code" ? currentFolderRef.current : null)) return;
+      if (!mountedRef.current || detailRequestId !== detailRequestRef.current || competitionId !== selectedRef.current || role !== roleRef.current || folderId !== (role === "code" ? currentFolderRef.current : null)) return;
       setFiles(results[0] as CompetitionFileItem[]);
       setFolders(role === "code" ? results[1] as CompetitionFileFolder[] : []);
       setAllFolders(role === "code" ? results[2] as CompetitionFileFolder[] : []);
     } catch (cause) {
-      if (mountedRef.current) setError(cause instanceof Error ? cause.message : String(cause));
+      if (mountedRef.current && detailRequestId === detailRequestRef.current) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      if (mountedRef.current) setDetailLoading(false);
+      if (mountedRef.current && detailRequestId === detailRequestRef.current) setDetailLoading(false);
     }
   }, []);
 
@@ -262,7 +212,7 @@ export function CompetitionProjectsPage() {
   useEffect(() => {
     if (requestedCompetitionId) setSelectedId(requestedCompetitionId);
     setActiveRole(requestedRole);
-    deepLinkFolderAppliedRef.current = false;
+    appliedRequestedFolderRef.current = null;
   }, [requestedCompetitionId, requestedRole]);
 
   useEffect(() => {
@@ -317,10 +267,10 @@ export function CompetitionProjectsPage() {
   }, [loadDetail, selectedId]);
 
   useEffect(() => {
-    if (activeRole !== "code" || !requestedFolderId || !allFolders.length || deepLinkFolderAppliedRef.current) return;
-    const chain = buildCompetitionFolderCrumbs(allFolders, requestedFolderId);
+    if (activeRole !== "code" || !requestedFolderId || !allFolders.length || appliedRequestedFolderRef.current === requestedFolderId) return;
+    const chain = buildFolderChain(allFolders, requestedFolderId).map((folder) => ({ id: folder.id, name: folder.name }));
     if (chain.at(-1)?.id !== requestedFolderId) return;
-    deepLinkFolderAppliedRef.current = true;
+    appliedRequestedFolderRef.current = requestedFolderId;
     setCrumbs(chain);
   }, [activeRole, allFolders, requestedFolderId]);
 
@@ -367,7 +317,6 @@ export function CompetitionProjectsPage() {
     } finally {
       if (mountedRef.current) {
         setBusy(false);
-        setDragActive(false);
       }
     }
   }, [busy, loadDetail, loadProjects]);
@@ -394,33 +343,17 @@ export function CompetitionProjectsPage() {
     await importPaths(Array.isArray(selectedPaths) ? selectedPaths : [selectedPaths]);
   };
 
-  useEffect(() => {
-    let disposed = false;
-    let stop: (() => void) | undefined;
-    void subscribeFileDrop({
-      onActiveChange: (active) => {
-        if (!disposed && !busy && selectedRef.current) setDragActive(active);
-      },
-      onDrop: (paths) => {
-        if (!disposed) {
-          if (!selectedRef.current) {
-            setError("请先创建并选择一个竞赛项目，再拖入文件或代码文件夹。");
-            return;
-          }
-          void importPaths(paths);
-        }
-      },
-    }).then((unlisten) => {
-      if (disposed) unlisten();
-      else stop = unlisten;
-    }).catch((cause) => {
-      if (!disposed) setError(`文件拖拽监听初始化失败：${cause instanceof Error ? cause.message : String(cause)}`);
-    });
-    return () => {
-      disposed = true;
-      stop?.();
-    };
-  }, [busy, importPaths]);
+  const [dragActive] = useFileDropZone({
+    canActivate: !busy && Boolean(selectedRef.current),
+    onDrop: (paths) => {
+      if (!selectedRef.current) {
+        setError("请先创建并选择一个竞赛项目，再拖入文件或代码文件夹。");
+        return;
+      }
+      void importPaths(paths);
+    },
+    onError: setError,
+  });
 
   const createCompetition = async () => {
     if (!createName.trim() || busy) return;
@@ -850,7 +783,12 @@ export function CompetitionProjectsPage() {
       <TransientNotice message={notice} onClose={() => setNotice("")} tone="success" />
       {error ? <ErrorNotice message={error} onRetry={() => { void loadProjects(selectedId ?? undefined); void loadDetail(); }} /> : null}
       <section className={`competition-global-workspace${dragActive ? " is-dragging" : ""}`}>
-        {dragActive ? <div className="competition-drop-overlay"><UploadCloud size={40} /><strong>{activeRole === "code" ? "松开导入代码" : "松开导入证书"}</strong></div> : null}
+        <FileDropOverlay
+          active={dragActive}
+          className="competition-drop-overlay"
+          title={activeRole === "code" ? "松开导入代码" : "松开导入证书"}
+          iconSize={40}
+        />
         <aside className="split-list competition-project-list">
           <div className="split-list__header"><div><h2>竞赛项目</h2><small>{items.length} 个</small></div><button className="icon-button" data-tooltip="新建竞赛项目" onClick={() => setCreateOpen(true)}><Plus size={17} /></button></div>
           <div className="split-list__scroll">
@@ -879,10 +817,13 @@ export function CompetitionProjectsPage() {
                 <button className="button" disabled={busy} onClick={() => void chooseFiles()}>{busy ? <LoaderCircle className="spin" size={16} /> : <Import size={16} />}{busy ? "导入中…" : activeRole === "code" ? "上传代码" : "上传证书"}</button>
               </div>
               {activeRole === "code" ? (
-                <div className="file-folder-breadcrumb competition-code-breadcrumb">
-                  <button className={!crumbs.length ? "active" : ""} onClick={() => setCrumbs([])}><Folder size={15} />代码根目录</button>
-                  {crumbs.map((crumb, index) => <span key={crumb.id}><ChevronRight size={14} /><button className={index === crumbs.length - 1 ? "active" : ""} onClick={() => setCrumbs((items) => items.slice(0, index + 1))}>{crumb.name}</button></span>)}
-                </div>
+                <FileBreadcrumbs
+                  className="competition-code-breadcrumb"
+                  rootLabel="代码根目录"
+                  crumbs={crumbs}
+                  onSelectRoot={() => setCrumbs([])}
+                  onSelectCrumb={(_crumb, index) => setCrumbs((items) => items.slice(0, index + 1))}
+                />
               ) : null}
             </div>
             <div className="competition-project-detail__scroll" onContextMenu={openBackgroundMenu}>
@@ -955,12 +896,15 @@ export function CompetitionProjectsPage() {
       <Modal open={folderOpen} title="新建代码文件夹" onClose={() => { setFolderOpen(false); setFolderParentId(null); }} footer={<button className="button" disabled={!folderName.trim()} onClick={() => void createFolder()}>创建文件夹</button>}><label className="field"><span>文件夹名称</span><input value={folderName} maxLength={96} autoFocus onChange={(event) => setFolderName(event.target.value)} /></label></Modal>
       <Modal open={Boolean(renameTarget)} title="重命名" onClose={() => setRenameTarget(null)} footer={<button className="button" disabled={!renameValue.trim()} onClick={() => void saveRename()}>保存</button>}><label className="field"><span>新名称</span><input value={renameValue} maxLength={160} autoFocus onChange={(event) => setRenameValue(event.target.value)} /></label></Modal>
       <Modal open={Boolean(moveTarget)} title={moveTarget ? `移动“${moveTarget.name}”` : "移动"} onClose={() => setMoveTarget(null)} footer={<button className="button" onClick={() => void saveMove()}>移动</button>}><label className="field"><span>目标代码文件夹</span><select value={moveFolderId} onChange={(event) => setMoveFolderId(event.target.value)}><option value="">代码根目录</option>{moveFolderOptions.map((folder) => <option key={folder.id} value={folder.id}>{folderLabels.get(folder.id) ?? folder.name}</option>)}</select></label></Modal>
-      <Modal open={Boolean(historyFile)} title={historyFile ? `${historyFile.displayName} · 历史版本` : "历史版本"} onClose={() => { if (!historyBusy) setHistoryFile(null); }}>
-        <p className="version-retention-note">代码文件保留最近 3 个版本。</p>
-        {historyBusy && !versions.length ? <div className="pane-loading"><LoaderCircle className="spin" size={20} />正在读取历史版本…</div> : null}
-        {!historyBusy && !versions.length ? <EmptyState title="暂无历史版本" /> : null}
-        {versions.length ? <div className="version-list">{versions.map((version) => <article key={version.id}><div><strong>版本 {version.versionNo}</strong><span>{formatBeijingDateTime(version.createdAt)} · {formatBytes(version.sizeBytes)}</span><code>{version.hash.slice(0, 18)}…</code></div><button className="button button--secondary" disabled={historyBusy} onClick={() => void restoreVersion(version)}>恢复此版本</button></article>)}</div> : null}
-      </Modal>
+      <FileVersionHistoryModal
+        open={Boolean(historyFile)}
+        fileName={historyFile?.displayName ?? null}
+        versions={versions}
+        busy={historyBusy}
+        retentionNote="代码文件保留最近 3 个版本。"
+        onRestore={(version) => void restoreVersion(version)}
+        onClose={() => setHistoryFile(null)}
+      />
     </div>
   );
 }

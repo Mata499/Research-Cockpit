@@ -102,6 +102,11 @@ impl AppState {
         self.inner.read().data_root.clone()
     }
 
+    pub fn workspace_snapshot(&self) -> (PathBuf, DbPool) {
+        let inner = self.inner.read();
+        (inner.data_root.clone(), inner.pool.clone())
+    }
+
     pub fn operation_guard(&self) -> MutexGuard<'_, ()> {
         self.operation_lock.lock()
     }
@@ -128,6 +133,11 @@ impl AppState {
 
     pub fn set_data_root(&self, root: PathBuf) -> Result<BootstrapState, String> {
         if self.inner.read().configured {
+            return self.migrate_data_root(root);
+        }
+        let _operation = self.operation_guard();
+        if self.inner.read().configured {
+            drop(_operation);
             return self.migrate_data_root(root);
         }
         validate_data_root(&root)?;

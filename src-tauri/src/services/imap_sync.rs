@@ -58,6 +58,8 @@ pub struct ImapSyncFolder {
     pub delimiter: String,
     pub special_use: String,
     pub selectable: bool,
+    #[serde(default)]
+    pub synced: bool,
     pub uid_validity: Option<i64>,
     pub message_count: i64,
     pub unread_count: i64,
@@ -285,6 +287,7 @@ try {
         delimiter = $Delimiter
         specialUse = Special-Use $Flags $RemoteName
         selectable = $Selectable
+        synced = $false
         uidValidity = $null
         messageCount = 0
         unreadCount = 0
@@ -295,7 +298,7 @@ try {
     }
   }
   if (-not ($Folders | Where-Object { $_.remoteName -ieq 'INBOX' })) {
-    $Folders.Insert(0, [pscustomobject]@{ remoteName='INBOX'; displayName='收件箱'; delimiter='/'; specialUse='inbox'; selectable=$true; uidValidity=$null; messageCount=0; unreadCount=0; allUids=@(); flagUpdates=@(); messages=@() })
+    $Folders.Insert(0, [pscustomobject]@{ remoteName='INBOX'; displayName='收件箱'; delimiter='/'; specialUse='inbox'; selectable=$true; synced=$false; uidValidity=$null; messageCount=0; unreadCount=0; allUids=@(); flagUpdates=@(); messages=@() })
   }
 
   $CursorMap = @{}
@@ -328,6 +331,10 @@ try {
       $Tag = Next-Tag
       Write-LineAscii $Stream ($Tag + ' UID SEARCH ALL')
       $Search = Read-ImapResponse $Stream $Tag
+      if (-not $Search.lines[-1].StartsWith($Tag + ' OK', [System.StringComparison]::OrdinalIgnoreCase)) {
+        $Warnings.Add(('读取文件夹 {0} 邮件列表失败：{1}' -f $Folder.displayName, $Search.lines[-1])) | Out-Null
+        continue
+      }
       $AllUids = New-Object System.Collections.Generic.List[long]
       foreach ($Line in $Search.lines) {
         if ($Line -match '^\*\s+SEARCH\s*(.*)$') {
@@ -338,6 +345,7 @@ try {
         }
       }
       $Folder.allUids = @($AllUids)
+      $Folder.synced = $true
       $FlagUpdates = [System.Collections.Generic.List[object]]::new()
       if ($AllUids.Count -gt 0) {
         $Tag = Next-Tag

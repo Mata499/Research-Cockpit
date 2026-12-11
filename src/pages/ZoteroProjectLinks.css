@@ -22,9 +22,12 @@
 .zpl-candidate span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .93em; }
 .zpl-candidate button { flex: 0 0 auto; }
 .zpl-linked-list { margin-top: 10px; }
-.zpl-linked-row { border-bottom: 1px solid var(--border,#dedbd2); display: flex; align-items: center; justify-content: space-between; padding: 10px 0; gap: 8px; }
+.zpl-linked-row { border-bottom: 1px solid var(--border,#dedbd2); display: flex; align-items: center; justify-content: space-between; padding: 10px 6px; gap: 8px; border-radius: 8px; transition: background-color 0.14s ease; }
+.zpl-linked-row:hover { background: color-mix(in srgb, var(--surface-blue) 55%, transparent); }
 .zpl-linked-text { min-width: 0; display: grid; gap: 3px; }
-.zpl-linked-text strong { font-size: .93em; overflow-wrap: anywhere; }
+.zpl-linked-title-link { border: 0; background: transparent; padding: 0; text-align: left; color: inherit; cursor: pointer; }
+.zpl-linked-title-link:hover strong { color: var(--blue-strong); text-decoration: underline; }
+.zpl-linked-text strong { font-size: .93em; overflow-wrap: anywhere; transition: color 0.14s ease; }
 .zpl-linked-text small { color: var(--muted); font-size: .86em; }
 .zpl-linked-actions { display: inline-flex; gap: 4px; flex: 0 0 auto; }
 .zpl-text-link { background: transparent; border: 0; color: var(--blue); cursor: pointer; font-size: .86em; padding: 9px 0 0; }

@@ -5,8 +5,8 @@ use crate::{
     services::{diagnostics, export, timezone},
     state::AppState,
 };
-use chrono::{NaiveDate, NaiveDateTime, Timelike};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use chrono::{NaiveDate, Timelike};
+use rusqlite::{params, Connection, Transaction};
 use std::collections::HashSet;
 use tauri::State;
 use uuid::Uuid;
@@ -15,7 +15,7 @@ const TASK_SELECT: &str = "SELECT t.id,t.project_id,t.parent_id,t.stage_id,s.nam
     t.title,t.description,t.status,t.importance,t.due_at,t.estimated_minutes,\
     t.weight,t.progress,\
     EXISTS(SELECT 1 FROM task_dependencies d JOIN tasks p ON p.id=d.depends_on_task_id \
-      WHERE d.task_id=t.id AND p.status<>'completed'),\
+      WHERE d.task_id=t.id AND p.status NOT IN ('completed','cancelled')),\
     t.created_at,t.updated_at \
     FROM tasks t LEFT JOIN project_stages s ON s.id=t.stage_id";
 
@@ -44,35 +44,6 @@ fn validate_date(value: &str, label: &str) -> Result<String, String> {
     let value = value.trim();
     NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| format!("{label}格式无效"))?;
     Ok(value.to_string())
-}
-
-fn validate_event_input(
-    title: &str,
-    start_at: &str,
-    end_at: Option<&str>,
-    reminder_minutes: Option<i64>,
-) -> Result<(), String> {
-    if title.trim().is_empty() {
-        return Err("日程名称不能为空".into());
-    }
-    if title.chars().count() > 120 {
-        return Err("日程名称不能超过 120 个字符".into());
-    }
-    let start = NaiveDateTime::parse_from_str(start_at, "%Y-%m-%dT%H:%M:%S")
-        .map_err(|_| "日程开始时间格式无效".to_string())?;
-    if let Some(end_at) = end_at.filter(|value| !value.trim().is_empty()) {
-        let end = NaiveDateTime::parse_from_str(end_at, "%Y-%m-%dT%H:%M:%S")
-            .map_err(|_| "日程结束时间格式无效".to_string())?;
-        if end <= start {
-            return Err("日程结束时间必须晚于开始时间".into());
-        }
-    }
-    if let Some(minutes) = reminder_minutes {
-        if !(0..=10_080).contains(&minutes) {
-            return Err("提醒时间必须在 0 分钟到 7 天之间".into());
-        }
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -184,6 +155,7 @@ pub fn daily_focus_save(
             .map_err(|error| error.to_string())?;
     }
     transaction.commit().map_err(|error| error.to_string())?;
+    drop(connection);
     diagnostics::record_log(
         &pool,
         "info",
@@ -238,58 +210,6 @@ pub fn project_choices(state: State<'_, AppState>) -> Result<Vec<ProjectChoice>,
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
     Ok(choices)
-}
-
-#[tauri::command]
-pub fn calendar_event_update(
-    state: State<'_, AppState>,
-    input: CalendarEventUpdateInput,
-) -> Result<(), String> {
-    let _operation = state.operation_guard();
-    validate_event_input(
-        &input.title,
-        &input.start_at,
-        input.end_at.as_deref(),
-        input.reminder_minutes,
-    )?;
-    let pool = state.pool();
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    let changed = connection
-        .execute(
-            "UPDATE calendar_events SET \
-               title=?2,event_type=?3,start_at=?4,end_at=?5,location=?6,notes=?7,\
-               reminder_minutes=?8,reminder_sent=0,updated_at=datetime('now') \
-             WHERE id=?1",
-            params![
-                &input.id,
-                input.title.trim(),
-                input.event_type.trim(),
-                &input.start_at,
-                &input.end_at,
-                input.location.trim(),
-                &input.notes,
-                input.reminder_minutes,
-            ],
-        )
-        .map_err(|error| error.to_string())?;
-    if changed != 1 {
-        return Err("日程不存在或已被删除".into());
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub fn calendar_event_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let _operation = state.operation_guard();
-    let pool = state.pool();
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    let changed = connection
-        .execute("DELETE FROM calendar_events WHERE id=?1", params![id])
-        .map_err(|error| error.to_string())?;
-    if changed != 1 {
-        return Err("日程不存在或已被删除".into());
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -593,27 +513,6 @@ pub fn countdown_delete(state: State<'_, AppState>, id: String) -> Result<(), St
 }
 
 #[tauri::command]
-pub fn literature_project_ids(
-    state: State<'_, AppState>,
-    literature_id: String,
-) -> Result<Vec<String>, String> {
-    let pool = state.pool();
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    let mut statement = connection
-        .prepare(
-            "SELECT project_id FROM literature_projects \
-             WHERE literature_id=?1 ORDER BY project_id",
-        )
-        .map_err(|error| error.to_string())?;
-    let project_ids = statement
-        .query_map(params![literature_id], |row| row.get::<_, String>(0))
-        .map_err(|error| error.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?;
-    Ok(project_ids)
-}
-
-#[tauri::command]
 pub fn project_literature_list(
     state: State<'_, AppState>,
     project_id: String,
@@ -684,47 +583,6 @@ pub fn literature_project_unlink(
 }
 
 #[tauri::command]
-pub fn literature_projects_set(
-    state: State<'_, AppState>,
-    input: LiteratureProjectsSetInput,
-) -> Result<(), String> {
-    let _operation = state.operation_guard();
-    let pool = state.pool();
-    let mut connection = pool.get().map_err(|error| error.to_string())?;
-    let transaction = connection
-        .transaction()
-        .map_err(|error| error.to_string())?;
-    let exists: i64 = transaction
-        .query_row(
-            "SELECT COUNT(*) FROM literature WHERE id=?1",
-            params![&input.literature_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    if exists == 0 {
-        return Err("文献不存在".into());
-    }
-    validate_project_ids(&transaction, &input.project_ids)?;
-    transaction
-        .execute(
-            "DELETE FROM literature_projects WHERE literature_id=?1",
-            params![&input.literature_id],
-        )
-        .map_err(|error| error.to_string())?;
-    let unique_projects = input.project_ids.iter().collect::<HashSet<_>>();
-    for project_id in unique_projects {
-        transaction
-            .execute(
-                "INSERT INTO literature_projects(literature_id,project_id) VALUES(?1,?2)",
-                params![&input.literature_id, project_id],
-            )
-            .map_err(|error| error.to_string())?;
-    }
-    transaction.commit().map_err(|error| error.to_string())?;
-    Ok(())
-}
-
-#[tauri::command]
 pub fn knowledge_card_update(
     state: State<'_, AppState>,
     input: KnowledgeCardUpdateInput,
@@ -769,22 +627,20 @@ pub fn knowledge_card_update(
         .filter(|value| !value.is_empty())
         .collect::<HashSet<_>>();
     for tag in tags {
-        let existing: Option<String> = transaction
-            .query_row("SELECT id FROM tags WHERE name=?1", params![tag], |row| {
-                row.get(0)
-            })
-            .optional()
-            .map_err(|error| error.to_string())?;
-        let tag_id = existing.unwrap_or_else(|| Uuid::new_v4().to_string());
         transaction
             .execute(
                 "INSERT OR IGNORE INTO tags(id,name) VALUES(?1,?2)",
-                params![&tag_id, tag],
+                params![Uuid::new_v4().to_string(), tag],
             )
+            .map_err(|error| error.to_string())?;
+        let tag_id: String = transaction
+            .query_row("SELECT id FROM tags WHERE name=?1", params![tag], |row| {
+                row.get(0)
+            })
             .map_err(|error| error.to_string())?;
         transaction
             .execute(
-                "INSERT INTO knowledge_card_tags(card_id,tag_id) VALUES(?1,?2)",
+                "INSERT OR IGNORE INTO knowledge_card_tags(card_id,tag_id) VALUES(?1,?2)",
                 params![&input.id, &tag_id],
             )
             .map_err(|error| error.to_string())?;
@@ -891,11 +747,10 @@ fn fail_export_record(connection: &Connection, id: &str, error: &str) {
 }
 
 #[tauri::command]
-pub fn data_export(
+pub async fn data_export(
     state: State<'_, AppState>,
     input: DataExportInput,
 ) -> Result<ExportResult, String> {
-    let _operation = state.operation_guard();
     if !matches!(input.export_kind.as_str(), "full_data" | "project_data") {
         return Err("数据导出类型无效".into());
     }
@@ -908,77 +763,92 @@ pub fn data_export(
     {
         return Err("项目数据导出必须选择科研项目".into());
     }
-
-    let root = state.data_root();
-    let pool = state.pool();
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    let record_id = start_export_record(
-        &connection,
-        &input.export_kind,
-        input.project_id.as_deref(),
-        "data export",
-    )?;
-    let result = if input.export_kind == "full_data" {
-        export::export_full_data(&root, &pool)
-    } else {
-        export::export_project_data(
-            &root,
-            &pool,
-            input.project_id.as_deref().unwrap_or_default(),
-        )
-    };
-    match result {
-        Ok(path) => {
-            let path_text = path.to_string_lossy().to_string();
-            finish_export_record(&connection, &record_id, &path_text, None)?;
-            Ok(ExportResult {
-                id: record_id,
-                export_kind: input.export_kind,
-                file_path: path_text,
-                fallback_path: None,
-                warning: None,
-            })
+    let state = (*state).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = state.operation_guard();
+        let (root, pool) = state.workspace_snapshot();
+        let record_id = {
+            let connection = pool.get().map_err(|error| error.to_string())?;
+            start_export_record(
+                &connection,
+                &input.export_kind,
+                input.project_id.as_deref(),
+                "data export",
+            )?
+        };
+        let result = if input.export_kind == "full_data" {
+            export::export_full_data(&root, &pool)
+        } else {
+            export::export_project_data(
+                &root,
+                &pool,
+                input.project_id.as_deref().unwrap_or_default(),
+            )
+        };
+        let connection = pool.get().map_err(|error| error.to_string())?;
+        match result {
+            Ok(path) => {
+                let path_text = path.to_string_lossy().to_string();
+                finish_export_record(&connection, &record_id, &path_text, None)?;
+                Ok(ExportResult {
+                    id: record_id,
+                    export_kind: input.export_kind,
+                    file_path: path_text,
+                    fallback_path: None,
+                    warning: None,
+                })
+            }
+            Err(error) => {
+                fail_export_record(&connection, &record_id, &error);
+                Err(error)
+            }
         }
-        Err(error) => {
-            fail_export_record(&connection, &record_id, &error);
-            Err(error)
-        }
-    }
+    })
+    .await
+    .map_err(|error| format!("数据导出后台任务异常：{error}"))?
 }
 
 #[tauri::command]
-pub fn project_report_export(
+pub async fn project_report_export(
     state: State<'_, AppState>,
     input: ProjectReportExportInput,
 ) -> Result<ExportResult, String> {
-    let _operation = state.operation_guard();
     let kind = match input.template.as_str() {
         "formal" => "project_report_formal",
         "review" => "project_report_review",
         _ => return Err("项目报告模板无效".into()),
     };
-    let root = state.data_root();
-    let pool = state.pool();
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    let record_id =
-        start_export_record(&connection, kind, Some(&input.project_id), "project report")?;
-    match export::export_project_report(&root, &pool, &input.project_id, &input.template) {
-        Ok((path, fallback, warning)) => {
-            let path_text = path.to_string_lossy().to_string();
-            finish_export_record(&connection, &record_id, &path_text, warning.as_deref())?;
-            Ok(ExportResult {
-                id: record_id,
-                export_kind: kind.into(),
-                file_path: path_text,
-                fallback_path: fallback.map(|value| value.to_string_lossy().to_string()),
-                warning,
-            })
+    let state = (*state).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = state.operation_guard();
+        let (root, pool) = state.workspace_snapshot();
+        let record_id = {
+            let connection = pool.get().map_err(|error| error.to_string())?;
+            start_export_record(&connection, kind, Some(&input.project_id), "project report")?
+        };
+        let result =
+            export::export_project_report(&root, &pool, &input.project_id, &input.template);
+        let connection = pool.get().map_err(|error| error.to_string())?;
+        match result {
+            Ok((path, fallback, warning)) => {
+                let path_text = path.to_string_lossy().to_string();
+                finish_export_record(&connection, &record_id, &path_text, warning.as_deref())?;
+                Ok(ExportResult {
+                    id: record_id,
+                    export_kind: kind.into(),
+                    file_path: path_text,
+                    fallback_path: fallback.map(|value| value.to_string_lossy().to_string()),
+                    warning,
+                })
+            }
+            Err(error) => {
+                fail_export_record(&connection, &record_id, &error);
+                Err(error)
+            }
         }
-        Err(error) => {
-            fail_export_record(&connection, &record_id, &error);
-            Err(error)
-        }
-    }
+    })
+    .await
+    .map_err(|error| format!("项目报告导出后台任务异常：{error}"))?
 }
 
 #[tauri::command]
@@ -1017,83 +887,91 @@ pub fn export_records_list(
 }
 
 #[tauri::command]
-pub fn system_health_get(state: State<'_, AppState>) -> Result<SystemHealthReport, String> {
-    diagnostics::run(&state.data_root(), &state.pool())
+pub async fn system_health_get(state: State<'_, AppState>) -> Result<SystemHealthReport, String> {
+    let state = (*state).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (root, pool) = state.workspace_snapshot();
+        diagnostics::run(&root, &pool)
+    })
+    .await
+    .map_err(|error| format!("系统体检后台任务异常：{error}"))?
 }
 
 #[tauri::command]
-pub fn system_health_cleanup(
+pub async fn system_health_cleanup(
     state: State<'_, AppState>,
     target: String,
 ) -> Result<HealthCleanupResult, String> {
-    let _operation = state.operation_guard();
-    let _pdf_lease = if target == "ocr_cache" {
-        Some(
-            state
-                .task_coordinator()
-                .begin(None, "OCR 缓存清理", "pdf-text".to_string())?,
-        )
-    } else {
-        None
-    };
-    diagnostics::cleanup(&state.data_root(), &state.pool(), &target)
+    let state = (*state).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = state.operation_guard();
+        let _pdf_lease = if target == "ocr_cache" {
+            Some(
+                state
+                    .task_coordinator()
+                    .begin(None, "OCR 缓存清理", "pdf-text".to_string())?,
+            )
+        } else {
+            None
+        };
+        let (root, pool) = state.workspace_snapshot();
+        diagnostics::cleanup(&root, &pool, &target)
+    })
+    .await
+    .map_err(|error| format!("缓存清理后台任务异常：{error}"))?
 }
 
 #[tauri::command]
-pub fn diagnostics_export(state: State<'_, AppState>) -> Result<ExportResult, String> {
-    let _operation = state.operation_guard();
-    let root = state.data_root();
-    let pool = state.pool();
-    let report = diagnostics::run(&root, &pool)?;
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    let record_id = start_export_record(&connection, "diagnostics", None, "system diagnostics")?;
-    match export::export_diagnostics(&root, &pool, &report) {
-        Ok(path) => {
-            let path_text = path.to_string_lossy().to_string();
-            finish_export_record(&connection, &record_id, &path_text, None)?;
-            Ok(ExportResult {
-                id: record_id,
-                export_kind: "diagnostics".into(),
-                file_path: path_text,
-                fallback_path: None,
-                warning: None,
-            })
+pub async fn diagnostics_export(state: State<'_, AppState>) -> Result<ExportResult, String> {
+    let state = (*state).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = state.operation_guard();
+        let (root, pool) = state.workspace_snapshot();
+        let report = diagnostics::run(&root, &pool)?;
+        let record_id = {
+            let connection = pool.get().map_err(|error| error.to_string())?;
+            start_export_record(&connection, "diagnostics", None, "system diagnostics")?
+        };
+        let result = export::export_diagnostics(&root, &pool, &report);
+        let connection = pool.get().map_err(|error| error.to_string())?;
+        match result {
+            Ok(path) => {
+                let path_text = path.to_string_lossy().to_string();
+                finish_export_record(&connection, &record_id, &path_text, None)?;
+                Ok(ExportResult {
+                    id: record_id,
+                    export_kind: "diagnostics".into(),
+                    file_path: path_text,
+                    fallback_path: None,
+                    warning: None,
+                })
+            }
+            Err(error) => {
+                fail_export_record(&connection, &record_id, &error);
+                Err(error)
+            }
         }
-        Err(error) => {
-            fail_export_record(&connection, &record_id, &error);
-            Err(error)
-        }
-    }
+    })
+    .await
+    .map_err(|error| format!("诊断导出后台任务异常：{error}"))?
 }
 
 #[tauri::command]
-pub fn managed_files_scan_all(state: State<'_, AppState>) -> Result<i64, String> {
-    let _operation = state.operation_guard();
-    files::sync_all_external_changes(&state.data_root(), &state.pool())
+pub async fn managed_files_scan_all(state: State<'_, AppState>) -> Result<i64, String> {
+    let state = (*state).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = state.operation_guard();
+        let (root, pool) = state.workspace_snapshot();
+        files::sync_all_external_changes(&root, &pool)
+    })
+    .await
+    .map_err(|error| format!("外部文件扫描后台任务异常：{error}"))?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::create_pool;
-
-    #[test]
-    fn validates_event_time_order() {
-        assert!(validate_event_input(
-            "会议",
-            "2026-08-05T09:00:00",
-            Some("2026-08-05T10:00:00"),
-            Some(30),
-        )
-        .is_ok());
-        assert!(validate_event_input(
-            "会议",
-            "2026-08-05T10:00:00",
-            Some("2026-08-05T09:00:00"),
-            Some(30),
-        )
-        .is_err());
-    }
 
     #[test]
     fn accepts_valid_daily_focus_tasks() {

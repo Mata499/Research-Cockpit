@@ -268,114 +268,6 @@ pub fn delete_managed_file(root: &Path, pool: &DbPool, file_id: &str) -> Result<
     Ok(())
 }
 
-pub fn delete_literature(root: &Path, pool: &DbPool, literature_id: &str) -> Result<(), String> {
-    let mut connection = pool.get().map_err(|error| error.to_string())?;
-    let literature = query_rows(
-        &connection,
-        "SELECT * FROM literature WHERE id=?1",
-        literature_id,
-    )?
-    .into_iter()
-    .next()
-    .ok_or_else(|| "PDF 文献不存在或已被删除".to_string())?;
-    let title = literature["title"]
-        .as_str()
-        .unwrap_or("PDF 文献")
-        .to_string();
-    let original_relative = literature["file_path"]
-        .as_str()
-        .filter(|value| !value.trim().is_empty())
-        .map(ToOwned::to_owned);
-    let literature_tags = query_rows(
-        &connection,
-        "SELECT * FROM literature_tags WHERE literature_id=?1",
-        literature_id,
-    )?;
-    let literature_projects = query_rows(
-        &connection,
-        "SELECT * FROM literature_projects WHERE literature_id=?1",
-        literature_id,
-    )?;
-    let knowledge_card_ids = query_rows(
-        &connection,
-        "SELECT id FROM knowledge_cards WHERE source_literature_id=?1",
-        literature_id,
-    )?
-    .into_iter()
-    .filter_map(|row| row["id"].as_str().map(ToOwned::to_owned))
-    .collect::<Vec<_>>();
-
-    let trash_id = Uuid::new_v4().to_string();
-    let storage_relative = format!("trash/literature/{trash_id}");
-    let payload = json!({
-        "version": 1,
-        "literatureId": literature_id,
-        "title": title.clone(),
-        "originalRelative": original_relative.clone(),
-        "storageRelative": storage_relative,
-        "literature": literature,
-        "literatureTags": literature_tags,
-        "literatureProjects": literature_projects,
-        "knowledgeCardIds": knowledge_card_ids,
-    });
-
-    let journal = LiteratureTrashJournal {
-        operation_id: Uuid::new_v4().to_string(),
-        direction: "delete".into(),
-        trash_id: trash_id.clone(),
-        literature_id: literature_id.to_string(),
-        original_relative: original_relative.clone(),
-    };
-    let journal_path = literature_journal_path(root, &journal.operation_id);
-    storage::atomic_write_json(&journal_path, &journal)?;
-    if let Err(error) = move_literature_to_trash(root, original_relative.as_deref(), &trash_id) {
-        return Err(rollback_literature_delete_move(root, &journal, error));
-    }
-
-    let transaction = match connection.transaction() {
-        Ok(transaction) => transaction,
-        Err(error) => {
-            return Err(rollback_literature_delete_move(
-                root,
-                &journal,
-                format!("创建文献删除事务失败：{error}"),
-            ));
-        }
-    };
-    let purge_at = (Utc::now() + Duration::days(10))
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string();
-    let database_result = (|| -> Result<(), String> {
-        transaction
-            .execute(
-                "INSERT INTO trash_items(\
-                   id,entity_type,entity_id,title,original_location,payload_json,purge_at\
-                 ) VALUES(?1,'literature',?2,?3,'知识库 / 文献',?4,?5)",
-                params![
-                    trash_id,
-                    literature_id,
-                    title,
-                    payload.to_string(),
-                    purge_at
-                ],
-            )
-            .map_err(|error| error.to_string())?;
-        let deleted = transaction
-            .execute("DELETE FROM literature WHERE id=?1", params![literature_id])
-            .map_err(|error| error.to_string())?;
-        if deleted != 1 {
-            return Err("PDF 文献不存在或已被删除".into());
-        }
-        transaction.commit().map_err(|error| error.to_string())?;
-        Ok(())
-    })();
-    if let Err(error) = database_result {
-        return Err(rollback_literature_delete_move(root, &journal, error));
-    }
-    storage::remove_path(&journal_path)?;
-    Ok(())
-}
-
 pub fn delete_quick_capture(pool: &DbPool, capture_id: &str) -> Result<(), String> {
     let mut connection = pool.get().map_err(|error| error.to_string())?;
     let capture = query_rows(
@@ -1469,7 +1361,17 @@ pub fn restore_many(root: &Path, pool: &DbPool, ids: &[String]) -> Result<(), St
     Ok(())
 }
 
+fn is_allowed_trash_purge_relative(relative: &str) -> bool {
+    let normalized = relative.replace('\\', "/");
+    normalized.starts_with("trash/") || normalized.contains("/.versions/")
+}
+
 pub fn purge_many(root: &Path, pool: &DbPool, ids: &[String]) -> Result<(), String> {
+    let _ = purge_many_counted(root, pool, ids)?;
+    Ok(())
+}
+
+fn purge_many_counted(root: &Path, pool: &DbPool, ids: &[String]) -> Result<usize, String> {
     struct PendingPurge {
         id: String,
         paths: Vec<String>,
@@ -1515,6 +1417,11 @@ pub fn purge_many(root: &Path, pool: &DbPool, ids: &[String]) -> Result<(), Stri
     for item in pending {
         let mut failed = false;
         for relative in &item.paths {
+            if !is_allowed_trash_purge_relative(relative) {
+                cleanup_errors.push(format!("拒绝清理回收站目录之外的路径：{relative}"));
+                failed = true;
+                continue;
+            }
             match storage::resolve_relative(root, relative) {
                 Ok(path) => {
                     if let Err(error) = storage::remove_path(&path) {
@@ -1577,7 +1484,7 @@ pub fn purge_many(root: &Path, pool: &DbPool, ids: &[String]) -> Result<(), Stri
             );
         }
     }
-    Ok(())
+    Ok(purged_ids.len())
 }
 
 pub fn purge_expired(root: &Path, pool: &DbPool) -> Result<usize, String> {
@@ -1592,10 +1499,9 @@ pub fn purge_expired(root: &Path, pool: &DbPool) -> Result<usize, String> {
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?
     };
-    let count = ids.len();
-    purge_many(root, pool, &ids)?;
+    let purged = purge_many_counted(root, pool, &ids)?;
     cleanup_orphan_storage(root, pool)?;
-    Ok(count)
+    Ok(purged)
 }
 
 pub fn ensure_notifications(pool: &DbPool) -> Result<(), String> {
@@ -1654,135 +1560,80 @@ pub fn recover_pending_operations(root: &Path, pool: &DbPool) -> Result<(), Stri
     if !operations_dir.exists() {
         return Ok(());
     }
+    let mut recovery_errors = Vec::new();
     for entry in fs::read_dir(&operations_dir).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                recovery_errors.push(error.to_string());
+                continue;
+            }
+        };
         let path = entry.path();
         if path.extension().and_then(|value| value.to_str()) != Some("json") {
             continue;
         }
-        let file_name = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default();
-        if file_name.ends_with(".resource.json") {
-            let journal: ResourceTrashJournal = storage::read_json(&path)?;
-            let connection = pool.get().map_err(|error| error.to_string())?;
-            let trash_exists: bool = connection
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM trash_items WHERE id=?1)",
-                    params![&journal.trash_id],
-                    |row| row.get(0),
-                )
-                .map_err(|error| error.to_string())?;
-            let entity_exists =
-                resource_entity_exists(&connection, &journal.entity_type, &journal.entity_id)?;
-            drop(connection);
-            match journal.direction.as_str() {
-                "delete" if !trash_exists => {
-                    recover_resource_path(
-                        root,
-                        &journal.trash_relative,
-                        &journal.original_relative,
-                    )?;
-                    for related in journal.related_moves.iter().rev() {
-                        recover_resource_path(
-                            root,
-                            &related.trash_relative,
-                            &related.original_relative,
-                        )?;
-                    }
-                }
-                "restore" if !entity_exists => {
-                    recover_resource_path(
-                        root,
-                        &journal.original_relative,
-                        &journal.trash_relative,
-                    )?;
-                    for related in journal.related_moves.iter().rev() {
-                        recover_resource_path(
-                            root,
-                            &related.original_relative,
-                            &related.trash_relative,
-                        )?;
-                    }
-                }
-                _ => {}
-            }
-            storage::remove_path(&path)?;
-            continue;
+        if let Err(error) = recover_single_trash_journal(root, pool, &path) {
+            recovery_errors.push(format!("{}: {error}", path.display()));
         }
-        if file_name.ends_with(".literature.json") {
-            let journal: LiteratureTrashJournal = storage::read_json(&path)?;
-            let connection = pool.get().map_err(|error| error.to_string())?;
-            let trash_exists: i64 = connection
-                .query_row(
-                    "SELECT COUNT(*) FROM trash_items WHERE id=?1",
-                    params![journal.trash_id],
-                    |row| row.get(0),
-                )
-                .map_err(|error| error.to_string())?;
-            let literature_exists: i64 = connection
-                .query_row(
-                    "SELECT COUNT(*) FROM literature WHERE id=?1",
-                    params![journal.literature_id],
-                    |row| row.get(0),
-                )
-                .map_err(|error| error.to_string())?;
-            drop(connection);
-            match journal.direction.as_str() {
-                "delete" if trash_exists == 0 => move_literature_from_trash(
-                    root,
-                    journal.original_relative.as_deref(),
-                    &journal.trash_id,
-                )?,
-                "restore" if literature_exists == 0 => move_literature_to_trash(
-                    root,
-                    journal.original_relative.as_deref(),
-                    &journal.trash_id,
-                )?,
-                _ => {}
-            }
-            storage::remove_path(&path)?;
-            continue;
-        }
-        if file_name.ends_with(".file.json") {
-            let journal: ManagedFileTrashJournal = storage::read_json(&path)?;
-            let connection = pool.get().map_err(|error| error.to_string())?;
-            let trash_exists: i64 = connection
-                .query_row(
-                    "SELECT COUNT(*) FROM trash_items WHERE id=?1",
-                    params![journal.trash_id],
-                    |row| row.get(0),
-                )
-                .map_err(|error| error.to_string())?;
-            let file_exists: i64 = connection
-                .query_row(
-                    "SELECT COUNT(*) FROM managed_files WHERE id=?1",
-                    params![journal.file_id],
-                    |row| row.get(0),
-                )
-                .map_err(|error| error.to_string())?;
-            drop(connection);
-            match journal.direction.as_str() {
-                "delete" if trash_exists == 0 => move_managed_file_from_trash(
-                    root,
-                    &journal.original_relative,
-                    &journal.file_id,
-                    &journal.trash_id,
-                )?,
-                "restore" if file_exists == 0 => move_managed_file_to_trash(
-                    root,
-                    &journal.original_relative,
-                    &journal.file_id,
-                    &journal.trash_id,
-                )?,
-                _ => {}
-            }
-            storage::remove_path(&path)?;
-            continue;
-        }
+    }
+    if !recovery_errors.is_empty() {
+        crate::services::diagnostics::record_log(
+            pool,
+            "warn",
+            "trash_recovery",
+            "部分回收站操作日志恢复失败",
+            serde_json::json!({ "errors": recovery_errors }),
+        );
+    }
+    cleanup_orphan_storage(root, pool)
+}
 
-        let journal: TrashMoveJournal = storage::read_json(&path)?;
+fn recover_single_trash_journal(root: &Path, pool: &DbPool, path: &Path) -> Result<(), String> {
+    let file_name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    if file_name.ends_with(".resource.json") {
+        let journal: ResourceTrashJournal = storage::read_json(path)?;
+        let connection = pool.get().map_err(|error| error.to_string())?;
+        let trash_exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM trash_items WHERE id=?1)",
+                params![&journal.trash_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        let entity_exists =
+            resource_entity_exists(&connection, &journal.entity_type, &journal.entity_id)?;
+        drop(connection);
+        match journal.direction.as_str() {
+            "delete" if !trash_exists => {
+                recover_resource_path(root, &journal.trash_relative, &journal.original_relative)?;
+                for related in journal.related_moves.iter().rev() {
+                    recover_resource_path(
+                        root,
+                        &related.trash_relative,
+                        &related.original_relative,
+                    )?;
+                }
+            }
+            "restore" if !entity_exists => {
+                recover_resource_path(root, &journal.original_relative, &journal.trash_relative)?;
+                for related in journal.related_moves.iter().rev() {
+                    recover_resource_path(
+                        root,
+                        &related.original_relative,
+                        &related.trash_relative,
+                    )?;
+                }
+            }
+            _ => {}
+        }
+        return storage::remove_path(path);
+    }
+    if file_name.ends_with(".literature.json") {
+        let journal: LiteratureTrashJournal = storage::read_json(path)?;
         let connection = pool.get().map_err(|error| error.to_string())?;
         let trash_exists: i64 = connection
             .query_row(
@@ -1791,33 +1642,99 @@ pub fn recover_pending_operations(root: &Path, pool: &DbPool) -> Result<(), Stri
                 |row| row.get(0),
             )
             .map_err(|error| error.to_string())?;
-        let project_exists: i64 = connection
+        let literature_exists: i64 = connection
             .query_row(
-                "SELECT COUNT(*) FROM projects WHERE id=?1",
-                params![journal.project_id],
+                "SELECT COUNT(*) FROM literature WHERE id=?1",
+                params![journal.literature_id],
                 |row| row.get(0),
             )
             .map_err(|error| error.to_string())?;
         drop(connection);
-
         match journal.direction.as_str() {
-            "delete" if trash_exists == 0 => move_project_from_trash(
+            "delete" if trash_exists == 0 => move_literature_from_trash(
                 root,
-                &project_relative_from_journal(&journal),
+                journal.original_relative.as_deref(),
                 &journal.trash_id,
-                &journal.file_ids,
             )?,
-            "restore" if project_exists == 0 => move_project_to_trash(
+            "restore" if literature_exists == 0 => move_literature_to_trash(
                 root,
-                &project_relative_from_journal(&journal),
+                journal.original_relative.as_deref(),
                 &journal.trash_id,
-                &journal.file_ids,
             )?,
             _ => {}
         }
-        storage::remove_path(&path)?;
+        return storage::remove_path(path);
     }
-    cleanup_orphan_storage(root, pool)
+    if file_name.ends_with(".file.json") {
+        let journal: ManagedFileTrashJournal = storage::read_json(path)?;
+        let connection = pool.get().map_err(|error| error.to_string())?;
+        let trash_exists: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM trash_items WHERE id=?1",
+                params![journal.trash_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        let file_exists: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM managed_files WHERE id=?1",
+                params![journal.file_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        drop(connection);
+        match journal.direction.as_str() {
+            "delete" if trash_exists == 0 => move_managed_file_from_trash(
+                root,
+                &journal.original_relative,
+                &journal.file_id,
+                &journal.trash_id,
+            )?,
+            "restore" if file_exists == 0 => move_managed_file_to_trash(
+                root,
+                &journal.original_relative,
+                &journal.file_id,
+                &journal.trash_id,
+            )?,
+            _ => {}
+        }
+        return storage::remove_path(path);
+    }
+
+    let journal: TrashMoveJournal = storage::read_json(path)?;
+    let connection = pool.get().map_err(|error| error.to_string())?;
+    let trash_exists: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM trash_items WHERE id=?1",
+            params![journal.trash_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    let project_exists: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM projects WHERE id=?1",
+            params![journal.project_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    drop(connection);
+
+    match journal.direction.as_str() {
+        "delete" if trash_exists == 0 => move_project_from_trash(
+            root,
+            &project_relative_from_journal(&journal),
+            &journal.trash_id,
+            &journal.file_ids,
+        )?,
+        "restore" if project_exists == 0 => move_project_to_trash(
+            root,
+            &project_relative_from_journal(&journal),
+            &journal.trash_id,
+            &journal.file_ids,
+        )?,
+        _ => {}
+    }
+    storage::remove_path(path)
 }
 
 fn resource_entity_exists(
@@ -3508,32 +3425,6 @@ fn json_to_sql(value: &Value) -> Result<SqlValue, String> {
     }
 }
 
-fn rollback_literature_delete_move(
-    root: &Path,
-    journal: &LiteratureTrashJournal,
-    original_error: String,
-) -> String {
-    match move_literature_from_trash(
-        root,
-        journal.original_relative.as_deref(),
-        &journal.trash_id,
-    ) {
-        Ok(()) => {
-            if let Err(cleanup_error) = storage::remove_path(&literature_journal_path(
-                root,
-                &journal.operation_id,
-            )) {
-                format!("{original_error}；PDF 已回滚，但操作日志清理失败：{cleanup_error}")
-            } else {
-                format!("{original_error}；PDF 已自动恢复到原位置")
-            }
-        }
-        Err(rollback_error) => format!(
-            "{original_error}；PDF 自动回滚失败：{rollback_error}。操作日志已保留，应用下次启动时会再次尝试恢复"
-        ),
-    }
-}
-
 fn rollback_literature_restore_move(
     root: &Path,
     journal: &LiteratureTrashJournal,
@@ -4417,7 +4308,7 @@ mod tests {
     }
 
     #[test]
-    fn literature_trash_round_trip_restores_pdf_and_relations() {
+    fn legacy_literature_trash_restore_recovers_pdf_and_relations() {
         let directory = tempfile::tempdir().expect("temporary directory");
         let root = directory.path();
         let pool = create_pool(root).expect("database pool");
@@ -4434,74 +4325,47 @@ mod tests {
             .expect("insert tag");
         connection
             .execute(
-                "INSERT INTO literature_folders(id,name,parent_id,position)\
-                 VALUES('folder-lit','Demo Folder',NULL,0)",
-                [],
-            )
-            .expect("insert literature folder");
-        let pdf_path = root.join("knowledge").join("literature").join("demo.pdf");
-        fs::create_dir_all(pdf_path.parent().expect("pdf parent"))
-            .expect("create literature directory");
-        fs::write(&pdf_path, b"%PDF-1.4 demo").expect("write pdf");
-        connection
-            .execute(
-                "INSERT INTO literature(id,title,first_author,file_path,folder_id)\
-                 VALUES('lit-1','Demo Paper','Alice','knowledge/literature/demo.pdf','folder-lit')",
-                [],
-            )
-            .expect("insert literature");
-        connection
-            .execute(
-                "INSERT INTO literature_tags(literature_id,tag_id) VALUES('lit-1','tag-lit')",
-                [],
-            )
-            .expect("insert literature tag");
-        connection
-            .execute(
-                "INSERT INTO literature_projects(literature_id,project_id) VALUES('lit-1','p-lit')",
-                [],
-            )
-            .expect("insert literature project");
-        connection
-            .execute(
                 "INSERT INTO knowledge_cards(id,title,source_literature_id)\
-                 VALUES('card-lit','Card','lit-1')",
+                 VALUES('card-lit','Card',NULL)",
                 [],
             )
             .expect("insert knowledge card");
-        drop(connection);
-
-        delete_literature(root, &pool, "lit-1").expect("delete literature");
-        let connection = pool.get().expect("connection after delete");
-        let literature_count: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM literature WHERE id='lit-1'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("literature count");
-        let card_source: Option<String> = connection
-            .query_row(
-                "SELECT source_literature_id FROM knowledge_cards WHERE id='card-lit'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("knowledge card source");
-        let trash_id: String = connection
-            .query_row(
-                "SELECT id FROM trash_items WHERE entity_type='literature' AND entity_id='lit-1'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("trash id");
-        assert_eq!(literature_count, 0);
-        assert!(card_source.is_none());
-        assert!(!pdf_path.exists());
+        let trash_id = "trash-lit-1".to_string();
+        let trashed_pdf = root
+            .join("trash")
+            .join("literature")
+            .join(&trash_id)
+            .join("document.pdf");
+        fs::create_dir_all(trashed_pdf.parent().expect("trash parent"))
+            .expect("create trash literature directory");
+        fs::write(&trashed_pdf, b"%PDF-1.4 demo").expect("write trashed pdf");
+        let payload = json!({
+            "version": 1,
+            "literatureId": "lit-1",
+            "title": "Demo Paper",
+            "originalRelative": "knowledge/literature/demo.pdf",
+            "storageRelative": format!("trash/literature/{trash_id}"),
+            "literature": {
+                "id": "lit-1",
+                "title": "Demo Paper",
+                "first_author": "Alice",
+                "file_path": "knowledge/literature/demo.pdf",
+                "folder_id": "missing-folder"
+            },
+            "literatureTags": [{"literature_id": "lit-1", "tag_id": "tag-lit"}],
+            "literatureProjects": [{"literature_id": "lit-1", "project_id": "p-lit"}],
+            "knowledgeCardIds": ["card-lit"]
+        });
         connection
-            .execute("DELETE FROM literature_folders WHERE id='folder-lit'", [])
-            .expect("delete original literature folder");
+            .execute(
+                "INSERT INTO trash_items(id,entity_type,entity_id,title,original_location,payload_json,purge_at)\
+                 VALUES(?1,'literature','lit-1','Demo Paper','知识库 / 文献',?2,datetime('now','+10 days'))",
+                params![trash_id, payload.to_string()],
+            )
+            .expect("insert trash item");
         drop(connection);
 
+        let pdf_path = root.join("knowledge").join("literature").join("demo.pdf");
         restore_many(root, &pool, &[trash_id]).expect("restore literature");
         let connection = pool.get().expect("connection after restore");
         let literature_count: i64 = connection

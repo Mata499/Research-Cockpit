@@ -354,6 +354,11 @@ fn ensure_current_snapshot_with_pin(
     force_hash: bool,
     pinned_version_id: Option<&str>,
 ) -> Result<(), String> {
+    static SNAPSHOT_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let _guard = SNAPSHOT_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let record = load_record(pool, kind, file_id)?;
     let current = storage::resolve_relative(root, &record.relative_path)?;
     let metadata = fs::metadata(&current).map_err(|error| format!("文件路径失效：{error}"))?;
@@ -710,18 +715,26 @@ fn replace_current_with_journal(
         return Err(format!("提交历史版本恢复失败：{error}"));
     }
 
-    let metadata = fs::metadata(target).map_err(|error| error.to_string())?;
-    let size = metadata.len().min(i64::MAX as u64) as i64;
-    let mtime = file_mtime_ns(&metadata);
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    let sql = format!(
-        "UPDATE {} SET current_hash=?2,size_bytes=?3,observed_mtime_ns=?4,modified_at=datetime('now'),updated_at=datetime('now') WHERE id=?1",
-        files_table(kind)
-    );
-    if let Err(error) = connection.execute(&sql, params![file_id, new_hash, size, mtime]) {
+    let update_result = (|| -> Result<(), String> {
+        let metadata = fs::metadata(target).map_err(|error| error.to_string())?;
+        let size = metadata.len().min(i64::MAX as u64) as i64;
+        let mtime = file_mtime_ns(&metadata);
+        let connection = pool.get().map_err(|error| error.to_string())?;
+        let sql = format!(
+            "UPDATE {} SET current_hash=?2,size_bytes=?3,observed_mtime_ns=?4,modified_at=datetime('now'),updated_at=datetime('now') WHERE id=?1",
+            files_table(kind)
+        );
+        connection
+            .execute(&sql, params![file_id, new_hash, size, mtime])
+            .map_err(|error| format!("保存历史版本恢复状态失败：{error}"))?;
+        Ok(())
+    })();
+    if let Err(error) = update_result {
         let _ = storage::remove_path(target);
-        let _ = storage::move_path(&rollback, target);
-        return Err(format!("保存历史版本恢复状态失败：{error}"));
+        if storage::move_path(&rollback, target).is_ok() {
+            let _ = remove_restore_journal(root, &operation_id);
+        }
+        return Err(error);
     }
     storage::remove_path(&rollback)?;
     remove_restore_journal(root, &operation_id)

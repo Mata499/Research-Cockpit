@@ -466,6 +466,9 @@ export function PdfReaderPage() {
     };
   }, []);
 
+  const readingCurrentPageRef = useRef<number | null>(null);
+  readingCurrentPageRef.current = reading?.currentPage ?? null;
+
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
@@ -476,7 +479,7 @@ export function PdfReaderPage() {
         Math.max(0, Math.min(100, Math.round((payload.processedPages / total) * 100))),
       );
       setAutoOcrMessage(payload.message);
-      if (payload.pageSource === "ocr" && payload.pageNumber === reading?.currentPage) {
+      if (payload.pageSource === "ocr" && payload.pageNumber === readingCurrentPageRef.current) {
         setOcrLayerRevision((value) => value + 1);
       }
       if (payload.status !== "running") {
@@ -490,7 +493,7 @@ export function PdfReaderPage() {
       disposed = true;
       unlisten?.();
     };
-  }, [reading?.currentPage]);
+  }, []);
 
   useEffect(() => {
     if (!id || !documentInfo?.ocrReady || reading?.literatureId !== id) return;
@@ -601,9 +604,19 @@ export function PdfReaderPage() {
   }, [documentInfo?.ocrReady, documentInfo?.literatureId, id, reading?.literatureId]);
 
   useEffect(() => () => {
+    if (saveTimer.current !== null) {
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    const pending = pendingSaveRef.current;
+    pendingSaveRef.current = null;
+    if (pending) void pdfWorkspace.saveReadingState(pending).catch(() => undefined);
+
     const taskId = activePdfTaskRef.current;
     if (taskId) void pdfWorkspace.cancelTask(taskId).catch(() => undefined);
     activePdfTaskRef.current = null;
+    const autoOcrTaskId = autoOcrTaskRef.current;
+    if (autoOcrTaskId) void pdfWorkspace.cancelTask(autoOcrTaskId).catch(() => undefined);
     // A superseded search/OCR task never reaches its own finally block, so reset
     // the flags here or the search box stays disabled for the next document.
     setSearching(false);
@@ -992,13 +1005,13 @@ export function PdfReaderPage() {
     goToPage(parsed);
   };
 
-  const changeZoom = (delta: number) => {
+  const changeZoom = useCallback((delta: number) => {
     updateReading((current) => ({
       ...current,
       zoom: Math.max(0.25, Math.min(5, Number((current.zoom + delta).toFixed(2)))),
       fitMode: "custom",
     }));
-  };
+  }, [updateReading]);
 
   const setFitMode = (fitMode: FitMode) => {
     updateReading((current) => ({ ...current, fitMode }));
@@ -1591,8 +1604,20 @@ export function PdfReaderPage() {
     await pdfWorkspace.revealPath(documentInfo.absolutePath);
   };
 
+  const toggleBookmarkRef = useRef(toggleCurrentPageBookmark);
+  toggleBookmarkRef.current = toggleCurrentPageBookmark;
+
   useEffect(() => {
     if (!reading) return;
+    const focusSearchPanel = () => {
+      setTab("search");
+      setSideOpen(true);
+      window.requestAnimationFrame(() => searchInputRef.current?.focus());
+    };
+    const handleFind = (event: Event) => {
+      event.preventDefault();
+      focusSearchPanel();
+    };
     const handleShortcut = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
@@ -1607,9 +1632,7 @@ export function PdfReaderPage() {
 
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
-        setTab("search");
-        setSideOpen(true);
-        window.requestAnimationFrame(() => searchInputRef.current?.focus());
+        focusSearchPanel();
         return;
       }
       if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -1646,7 +1669,7 @@ export function PdfReaderPage() {
           break;
         case "b":
           event.preventDefault();
-          void toggleCurrentPageBookmark();
+          void toggleBookmarkRef.current();
           break;
         case "n":
           event.preventDefault();
@@ -1670,8 +1693,12 @@ export function PdfReaderPage() {
       }
     };
     globalThis.document.addEventListener("keydown", handleShortcut);
-    return () => globalThis.document.removeEventListener("keydown", handleShortcut);
-  }, [reading, shortcutsOpen, sideOpen, tab]);
+    window.addEventListener("app:find", handleFind);
+    return () => {
+      globalThis.document.removeEventListener("keydown", handleShortcut);
+      window.removeEventListener("app:find", handleFind);
+    };
+  }, [changeZoom, reading, shortcutsOpen, sideOpen, tab]);
 
   if (loading) {
     return <div className="page pdf-reader-loading workspace-page">正在打开 PDF…</div>;
@@ -1696,7 +1723,7 @@ export function PdfReaderPage() {
 
       {PDF_DEBUG_ENABLED && debugOpen && debugStats ? (
         <aside className="pdf-debug-monitor" aria-label="PDF Debug Monitor">
-          <header><strong>PDF Debug</strong><button type="button" onClick={() => setDebugOpen(false)}>×</button></header>
+          <header><strong>PDF Debug</strong><button type="button" aria-label="关闭调试面板" onClick={() => setDebugOpen(false)}><X size={14} /></button></header>
           <dl>
             <div><dt>当前页</dt><dd>{debugStats.currentPage}</dd></div>
             <div><dt>渲染窗口</dt><dd>{debugStats.renderRange}</dd></div>

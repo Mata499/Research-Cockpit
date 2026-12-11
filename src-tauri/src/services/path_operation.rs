@@ -78,6 +78,12 @@ pub fn finalize(root: &Path, journal: &PathOperationJournal) -> Result<(), Strin
 pub fn rollback(root: &Path, journal: &PathOperationJournal) -> Result<(), String> {
     let source = storage::resolve_relative(root, &journal.source_relative)?;
     let target = storage::resolve_relative(root, &journal.target_relative)?;
+    if storage::is_case_only_rename(&source, &target) {
+        if target.exists() {
+            let _ = storage::move_path_atomic(&target, &source)?;
+        }
+        return remove(root, &journal.operation_id);
+    }
     if source.exists() {
         if target.exists() {
             if journal.source_retained {

@@ -568,8 +568,9 @@ pub fn calendar_account_delete(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<(), String> {
+    let _guard = CaldavGuard::acquire()?;
     let pool = state.pool();
-    let conn = pool.get().map_err(|e| e.to_string())?;
+    let mut conn = pool.get().map_err(|e| e.to_string())?;
     let target: String = conn
         .query_row(
             "SELECT credential_target FROM caldav_accounts WHERE id=?1",
@@ -577,8 +578,6 @@ pub fn calendar_account_delete(
             |row| row.get(0),
         )
         .map_err(|_| "QQ 日历账户不存在".to_string())?;
-    credential_store::delete(&target)?;
-    let mut conn = conn;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     tx.execute(
         "DELETE FROM todos WHERE id IN (SELECT todo_id FROM caldav_todo_links WHERE account_id=?1)",
@@ -588,6 +587,8 @@ pub fn calendar_account_delete(
     tx.execute("DELETE FROM caldav_accounts WHERE id=?1", [&account_id])
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
+    drop(conn);
+    let _ = credential_store::delete(&target);
     Ok(())
 }
 
@@ -1161,18 +1162,6 @@ pub async fn calendar_qq_todo_toggle(
         Err(error) => format!("QQ 已接受完成状态修改，但重新读取日历失败：{error}。本地已更新、待服务器确认，请稍后在日历页面同步。"),
     };
     Ok(QqTodoCompletionResult { todo, warning })
-}
-
-#[tauri::command]
-pub async fn calendar_remote_event_create(
-    state: State<'_, AppState>,
-    input: QqWriteEventInput,
-) -> Result<QqWriteResult, String> {
-    let _guard = CaldavGuard::acquire()?;
-    let (email, password) =
-        credentials_for_collection(&state, &input.account_id, &input.calendar_url)?;
-    caldav::create_remote(&email, &password, &input.calendar_url, &fields(&input)).await?;
-    Ok(after_remote_write(&state, &input.account_id).await)
 }
 
 #[tauri::command]

@@ -84,7 +84,11 @@ fn scrub_and_remove(path: &Path) {
 }
 
 fn temp_file(label: &str, extension: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("grc-{label}-{}.{}", Uuid::new_v4(), extension))
+    std::env::temp_dir().join(format!(
+        "g-research-cockpit-{label}-{}.{}",
+        Uuid::new_v4(),
+        extension
+    ))
 }
 
 fn write_utf8_bom(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -114,6 +118,17 @@ fn validate_config(config: &SmtpSendConfig) -> Result<(), String> {
     if config.subject.contains(['\r', '\n']) {
         return Err("邮件主题不能包含换行符".into());
     }
+    for (field, label) in [
+        (config.smtp_username.as_str(), "SMTP 用户名"),
+        (config.from_address.as_str(), "发件地址"),
+        (config.message_id.as_str(), "Message-ID"),
+        (config.in_reply_to.as_str(), "In-Reply-To"),
+        (config.references.as_str(), "References"),
+    ] {
+        if field.contains(['\r', '\n']) {
+            return Err(format!("{label}不能包含换行符"));
+        }
+    }
     for address in config
         .to
         .iter()
@@ -126,6 +141,9 @@ fn validate_config(config: &SmtpSendConfig) -> Result<(), String> {
     }
     let mut total = 0_u64;
     for attachment in &config.attachments {
+        if attachment.mime_type.contains(['\r', '\n']) {
+            return Err("附件 MIME 类型不能包含换行符".into());
+        }
         let metadata = fs::metadata(&attachment.path)
             .map_err(|error| format!("无法读取附件“{}”：{error}", attachment.display_name))?;
         if !metadata.is_file() {
@@ -185,16 +203,22 @@ function Send-SmtpCommand($Writer, $Reader, [string] $Command, [int[]] $Codes) {
   return $Response
 }
 
-function Read-ImapResponse($Reader, [string] $Tag) {
+function Read-ImapResponse($Reader, [string] $Tag, $Writer = $null) {
   $Lines = New-Object System.Collections.Generic.List[string]
   while ($true) {
     $Line = $Reader.ReadLine()
     if ($null -eq $Line) { throw 'IMAP 服务器关闭连接' }
     $Lines.Add($Line) | Out-Null
+    if ($null -ne $Writer -and $Line.StartsWith('+')) { $Writer.WriteLine(''); continue }
     if ($Line.StartsWith($Tag + ' ', [System.StringComparison]::OrdinalIgnoreCase)) {
       return ,$Lines.ToArray()
     }
   }
+}
+
+function Test-NetEaseImapHost([string] $HostName) {
+  $Lower = $HostName.Trim().ToLowerInvariant()
+  return $Lower -eq 'imap.163.com' -or $Lower -eq 'imap.126.com' -or $Lower -eq 'imap.yeah.net' -or $Lower.EndsWith('.163.com') -or $Lower.EndsWith('.126.com') -or $Lower.EndsWith('.yeah.net')
 }
 
 function Quote-Imap([string] $Value) {
@@ -232,7 +256,8 @@ function Build-Message($Config) {
   $MixBoundary = 'grc-mix-' + [Guid]::NewGuid().ToString('N')
   $AltBoundary = 'grc-alt-' + [Guid]::NewGuid().ToString('N')
   $Lines = New-Object System.Collections.Generic.List[string]
-  $Lines.Add('Date: ' + [DateTimeOffset]::Now.ToString('ddd, dd MMM yyyy HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture)) | Out-Null
+  $DateFormatted = [regex]::Replace([DateTimeOffset]::Now.ToString('ddd, dd MMM yyyy HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture), '([+-]\d{2}):(\d{2})$', '$1$2')
+  $Lines.Add('Date: ' + $DateFormatted) | Out-Null
   $Lines.Add('From: <' + [string]$Config.fromAddress + '>') | Out-Null
   if ($Config.to.Count -gt 0) { $Lines.Add('To: ' + (($Config.to | ForEach-Object { '<' + [string]$_ + '>' }) -join ', ')) | Out-Null }
   if ($Config.cc.Count -gt 0) { $Lines.Add('Cc: ' + (($Config.cc | ForEach-Object { '<' + [string]$_ + '>' }) -join ', ')) | Out-Null }
@@ -291,12 +316,16 @@ function Open-Mail-Stream([string] $HostName, [int] $Port, [string] $Security, [
   $Client = New-Object System.Net.Sockets.TcpClient
   $Client.ReceiveTimeout = 30000
   $Client.SendTimeout = 30000
-  $Client.Connect($HostName, $Port)
+  $ConnectAsync = $Client.BeginConnect($HostName, $Port, $null, $null)
+  if (-not $ConnectAsync.AsyncWaitHandle.WaitOne(30000)) { $Client.Close(); throw ($Protocol + ' 连接超时') }
+  $Client.EndConnect($ConnectAsync)
   $Network = $Client.GetStream()
   $Network.ReadTimeout = 30000
   $Network.WriteTimeout = 30000
   if ($Security -eq 'tls') {
     $Ssl = New-Object System.Net.Security.SslStream($Network, $false)
+    $Ssl.ReadTimeout = 30000
+    $Ssl.WriteTimeout = 30000
     $Ssl.AuthenticateAsClient($HostName)
     return [pscustomobject]@{ client=$Client; network=$Network; stream=$Ssl; ssl=$Ssl; upgraded=$true }
   }
@@ -322,7 +351,7 @@ function Authenticate-Imap($Writer, $Reader, $Config, [string] $Username) {
   } else {
     $Writer.WriteLine('A010 LOGIN ' + (Quote-Imap $Username) + ' ' + (Quote-Imap ([string]$Config.secret)))
   }
-  $Response = Read-ImapResponse $Reader 'A010'
+  $Response = Read-ImapResponse $Reader 'A010' $Writer
   if (-not $Response[-1].StartsWith('A010 OK', [System.StringComparison]::OrdinalIgnoreCase)) { throw $Response[-1] }
 }
 
@@ -343,12 +372,14 @@ function Append-Sent($Config, [string] $Message) {
       if (-not $Response[-1].StartsWith('A001 OK', [System.StringComparison]::OrdinalIgnoreCase)) { throw $Response[-1] }
       $Reader.Dispose(); $Writer.Dispose()
       $Ssl = New-Object System.Net.Security.SslStream($Connection.network, $false)
+      $Ssl.ReadTimeout = 30000
+      $Ssl.WriteTimeout = 30000
       $Ssl.AuthenticateAsClient([string]$Config.imapHost)
       $Connection.ssl = $Ssl; $Connection.stream = $Ssl; $Connection.upgraded = $true
       $Pair = Open-Pair $Ssl; $Reader = $Pair[0]; $Writer = $Pair[1]
     }
     Authenticate-Imap $Writer $Reader $Config ([string]$Config.imapUsername)
-    if ($Config.provider -eq '163') {
+    if ($Config.provider -eq '163' -or (Test-NetEaseImapHost ([string]$Config.imapHost))) {
       $Writer.WriteLine('A011 ID ("name" "G Research Cockpit" "version" "1.1.0" "vendor" "GRC")')
       $IdResponse = Read-ImapResponse $Reader 'A011'
       if (-not $IdResponse[-1].StartsWith('A011 OK', [System.StringComparison]::OrdinalIgnoreCase)) { throw $IdResponse[-1] }
@@ -387,6 +418,8 @@ try {
     [void](Send-SmtpCommand $Writer $Reader 'STARTTLS' @(220))
     $Reader.Dispose(); $Writer.Dispose()
     $Ssl = New-Object System.Net.Security.SslStream($Connection.network, $false)
+    $Ssl.ReadTimeout = 30000
+    $Ssl.WriteTimeout = 30000
     $Ssl.AuthenticateAsClient([string]$Config.smtpHost)
     $Connection.ssl = $Ssl; $Connection.stream = $Ssl; $Connection.upgraded = $true
     $Pair = Open-Pair $Ssl; $Reader = $Pair[0]; $Writer = $Pair[1]

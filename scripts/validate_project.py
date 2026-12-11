@@ -16,6 +16,30 @@ LATEST_SCHEMA_VERSION = schema_version(ROOT)
 errors: list[str] = []
 warnings: list[str] = []
 
+
+def read_app_css() -> str:
+    parts = [(ROOT / "src" / "app.css").read_text(encoding="utf-8")]
+    styles_dir = ROOT / "src" / "styles"
+    if styles_dir.exists():
+        for css_file in sorted(styles_dir.glob("*.css")):
+            parts.append(css_file.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
+def read_project_detail_bundle() -> str:
+    parts = [(ROOT / "src" / "pages" / "ProjectDetailPage.tsx").read_text(encoding="utf-8")]
+    detail_dir = ROOT / "src" / "pages" / "project-detail"
+    if detail_dir.exists():
+        for tab_file in sorted(detail_dir.glob("*.tsx")):
+            parts.append(tab_file.read_text(encoding="utf-8"))
+    for shared in [
+        ROOT / "src" / "components" / "FileBrowserParts.tsx",
+        ROOT / "src" / "hooks" / "useFileDropZone.ts",
+    ]:
+        if shared.exists():
+            parts.append(shared.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
 required = [
     "package.json",
     "src/main.tsx",
@@ -67,6 +91,11 @@ required = [
     "src/pages/PdfReaderPage.tsx",
     "src/pages/project-detail/OverviewTab.tsx",
     "src/pages/project-detail/TasksTab.tsx",
+    "src/pages/project-detail/ExperimentsTab.tsx",
+    "src/pages/project-detail/FilesTab.tsx",
+    "src/components/FileBrowserParts.tsx",
+    "src/hooks/useFileDropZone.ts",
+    "src/lib/citation.ts",
     "src/components/PdfEditorWorkspace.tsx",
     "src/components/PdfThumbnailNavigator.tsx",
     "src-tauri/src/commands/pdf_reader.rs",
@@ -1092,7 +1121,7 @@ project_detail_path = ROOT / "src" / "pages" / "ProjectDetailPage.tsx"
 project_files_module_path = ROOT / "src" / "lib" / "projectFiles.ts"
 project_files_source = project_files_module_path.read_text(encoding="utf-8") if project_files_module_path.exists() else ""
 if project_detail_path.exists():
-    project_detail = project_detail_path.read_text(encoding="utf-8")
+    project_detail = read_project_detail_bundle()
     project_experiments_source = (ROOT / "src" / "lib" / "projectExperiments.ts").read_text(encoding="utf-8")
     if '"papers"' in project_detail or 'labels[item]' in project_detail and 'papers:' in project_detail:
         errors.append("项目详情仍包含论文标签")
@@ -1109,24 +1138,31 @@ if project_detail_path.exists():
 
     overview_tab_path = ROOT / "src" / "pages" / "project-detail" / "OverviewTab.tsx"
     tasks_tab_path = ROOT / "src" / "pages" / "project-detail" / "TasksTab.tsx"
-    if overview_tab_path.exists() and tasks_tab_path.exists():
+    experiments_tab_path = ROOT / "src" / "pages" / "project-detail" / "ExperimentsTab.tsx"
+    files_tab_path = ROOT / "src" / "pages" / "project-detail" / "FilesTab.tsx"
+    if overview_tab_path.exists() and tasks_tab_path.exists() and experiments_tab_path.exists() and files_tab_path.exists():
+        project_detail_own = project_detail_path.read_text(encoding="utf-8")
         overview_tab = overview_tab_path.read_text(encoding="utf-8")
         tasks_tab = tasks_tab_path.read_text(encoding="utf-8")
         for token in [
             'import { OverviewTab } from "./project-detail/OverviewTab"',
             'import { TasksTab } from "./project-detail/TasksTab"',
+            'import { ExperimentsTab } from "./project-detail/ExperimentsTab"',
+            'import { FilesTab } from "./project-detail/FilesTab"',
             '<OverviewTab project={project} onNavigate={setTab} onChanged={load} />',
             '<TasksTab project={project} onChanged={load} focusTaskId={requestedTaskId} />',
         ]:
-            if token not in project_detail:
+            if token not in project_detail_own:
                 errors.append(f"项目详情页缺少已拆分标签页接线：{token}")
         for forbidden in [
             "function OverviewTab(",
             "function TasksTab(",
+            "function ExperimentsTab(",
+            "function FilesTab(",
             "interface StageDraft",
             "interface TaskFormState",
         ]:
-            if forbidden in project_detail:
+            if forbidden in project_detail_own:
                 errors.append(f"项目详情页重新内联了已拆分实现：{forbidden}")
         for token in ["export interface OverviewTabProps", "export function OverviewTab", "projectWorkspace.saveStages"]:
             if token not in overview_tab:
@@ -1152,7 +1188,7 @@ if files_command_path.exists():
         errors.append("项目文件分类未保留文献资料系统分类保护")
 
 if project_detail_path.exists():
-    project_detail = project_detail_path.read_text(encoding="utf-8")
+    project_detail = read_project_detail_bundle()
     for command in [
         "project_file_categories_list",
         "project_file_category_create",
@@ -1194,7 +1230,7 @@ if lib_path.exists():
 
 # Stage 3.1 managed-file workflow checks.
 if project_detail_path.exists():
-    project_detail = project_detail_path.read_text(encoding="utf-8")
+    project_detail = read_project_detail_bundle()
     for token in [
         "managed_file_rename",
         "managed_file_move",
@@ -1221,8 +1257,6 @@ if files_command_path.exists():
         "managed_file_move",
         "managed_file_delete",
         "managed_file_absolute_path",
-        "managed_files_reconcile_project",
-        "managed_files_folder_list",
         "project_file_folders_list",
         "project_file_folder_create",
         "project_file_folder_rename",
@@ -1255,7 +1289,7 @@ if app_path.exists():
         errors.append("App 未挂载全局 Tooltip")
 
 if css_path.exists():
-    css_source = css_path.read_text(encoding="utf-8")
+    css_source = read_app_css()
     if ".global-tooltip" not in css_source or "position: fixed" not in css_source:
         errors.append("全局 Tooltip 未使用 fixed 定位")
     if "z-index: 2147483647" not in css_source:
@@ -1269,61 +1303,64 @@ for source_file in (ROOT / "src").rglob("*.tsx"):
         errors.append(f"按钮同时使用 Portal Tooltip 和原生 title：{source_file.relative_to(ROOT)}")
 
 
-# Stage 3.3 PDF literature recognition checks.
-knowledge_page_path = ROOT / "src" / "pages" / "KnowledgePage.tsx"
+# Zotero-only knowledge library & active PDF OCR/Poppler service checks.
+zotero_knowledge_path = ROOT / "src" / "pages" / "ZoteroKnowledgePage.tsx"
+knowledge_cards_modal_path = ROOT / "src" / "components" / "AllKnowledgeCardsModal.tsx"
 knowledge_command_path = ROOT / "src-tauri" / "src" / "commands" / "knowledge.rs"
 pdf_metadata_path = ROOT / "src-tauri" / "src" / "services" / "pdf_metadata.rs"
-if knowledge_page_path.exists():
-    knowledge_page = knowledge_page_path.read_text(encoding="utf-8")
-    for token in [
-        "literature_analyze_pdfs",
-        "literature_create",
-        "literature_update",
-        "literature_delete",
-        "recognitionConfidence",
-        "PDF 文献信息识别",
-        "prepareLiteratureRecognitionRetry",
-        "重新联网校验",
-        "LiteratureRecognitionPreview",
-    ]:
-        if token not in knowledge_page:
-            errors.append(f"文献识别页面缺少功能：{token}")
-    if "literature_import_pdfs" in knowledge_page:
-        errors.append("文献页面仍在使用旧的直接导入命令")
+
+for retired_path in [
+    "src/pages/KnowledgePage.tsx",
+    "src/components/LiteratureRecognitionPreview.tsx",
+    "src/lib/literatureOnlineRecognition.ts",
+    "src-tauri/src/services/literature_crossref.rs",
+]:
+    if (ROOT / retired_path).exists():
+        errors.append(f"旧版非 Zotero 文献模块应已清理：{retired_path}")
+
+if zotero_knowledge_path.exists():
+    zotero_knowledge = zotero_knowledge_path.read_text(encoding="utf-8")
+    for token in ["zotero_refresh", "zotero_cached", "zotero_open_item", "AllKnowledgeCardsModal"]:
+        if token not in zotero_knowledge:
+            errors.append(f"Zotero 知识库页面缺少能力：{token}")
+else:
+    errors.append("缺少 Zotero 知识库页面：src/pages/ZoteroKnowledgePage.tsx")
+
+if knowledge_cards_modal_path.exists():
+    cards_modal = knowledge_cards_modal_path.read_text(encoding="utf-8")
+    for token in ["knowledge_cards_list", "knowledge_card_create", "knowledge_card_update", "knowledge_card_delete", "ProjectChecklist"]:
+        if token not in cards_modal:
+            errors.append(f"知识卡片弹窗缺少能力：{token}")
+else:
+    errors.append("缺少独立知识卡片弹窗：src/components/AllKnowledgeCardsModal.tsx")
 
 if knowledge_command_path.exists():
     knowledge_command = knowledge_command_path.read_text(encoding="utf-8")
     for command_name in [
-        "literature_analyze_pdfs",
-        "literature_crossref_lookup",
-        "literature_preview_page",
-        "literature_preview_release",
-        "literature_create",
-        "literature_update",
-        "literature_delete",
+        "literature_folders_list",
+        "literature_folder_reveal",
+        "literature_reveal",
+        "knowledge_cards_list",
+        "knowledge_card_create",
     ]:
         if not re.search(rf"pub\s+(?:async\s+)?fn\s+{command_name}\b", knowledge_command):
-            errors.append(f"文献识别后端缺少命令：{command_name}")
+            errors.append(f"知识库后端缺少活动命令：{command_name}")
 
 if pdf_metadata_path.exists():
     pdf_metadata = pdf_metadata_path.read_text(encoding="utf-8")
     for token in [
-        "validate_pdf_source",
-        "extract_embedded_metadata",
-        "choose_layout_title",
-        "run_ocr",
+        "inspect_pdf_with_poppler",
+        "extract_pdf_page_texts_with_poppler",
+        "ocr_pdf_page_with_layout",
+        "pdf_tool_status",
         "preferred_ocr_language",
         "chinese_ocr_available",
-        "parse_filename_candidates",
-        "overall_confidence",
-        "recognition_ocr_pages",
-        "parse_ocr_layout",
     ]:
         if token not in pdf_metadata:
-            errors.append(f"PDF 识别服务缺少实现：{token}")
+            errors.append(f"PDF 阅读器 Poppler/OCR 服务缺少实现：{token}")
 
 
-# Stage 3.4 PDF literature deletion and Beijing timezone checks.
+# Stage 3.4 Beijing timezone and legacy literature trash-restore checks.
 timezone_frontend_path = ROOT / "src" / "lib" / "timezone.ts"
 timezone_backend_path = ROOT / "src-tauri" / "src" / "services" / "timezone.rs"
 if timezone_frontend_path.exists():
@@ -1331,7 +1368,6 @@ if timezone_frontend_path.exists():
     for token in [
         'BEIJING_TIME_ZONE = "Asia/Shanghai"',
         "beijingToday",
-        "beijingNowIso",
         "formatBeijingDateTime",
     ]:
         if token not in timezone_frontend:
@@ -1346,192 +1382,21 @@ if timezone_backend_path.exists():
 if trash_service_path.exists():
     trash_service = trash_service_path.read_text(encoding="utf-8")
     for token in [
-        "delete_literature",
         'entity_type == "literature"',
         "restore_literature",
         'join("literature")',
     ]:
         if token not in trash_service:
-            errors.append(f"PDF 文献回收站闭环缺少实现：{token}")
-
-if knowledge_page_path.exists():
-    knowledge_page = knowledge_page_path.read_text(encoding="utf-8")
-    for token in ["删除 PDF 文献", "literature_delete", "beijingNowIso"]:
-        if token not in knowledge_page:
-            errors.append(f"文献删除或北京时间界面缺少实现：{token}")
-
-
-
-# Stage 3.5 nested literature folders and integrated detail checks.
-if knowledge_page_path.exists():
-    knowledge_page = knowledge_page_path.read_text(encoding="utf-8")
-    for token in [
-        "literature_folders_list",
-        "literature_folder_create",
-        "literature_folder_update",
-        "literature_folder_delete",
-        "literature_move",
-        "knowledge_cards_list",
-        "knowledge-workspace",
-        "全部文献",
-        "未分类",
-    ]:
-        if token not in knowledge_page:
-            errors.append(f"知识库文件夹三栏界面缺少功能：{token}")
-
-# Stage 3.6 fixed metadata and switchable lower detail tabs.
-if knowledge_page_path.exists():
-    knowledge_page = knowledge_page_path.read_text(encoding="utf-8")
-    for token in [
-        'type LiteratureDetailTab = "abstract" | "note" | "cards"',
-        'className="literature-detail-fixed"',
-        'className="literature-detail-tabs"',
-        'role="tablist"',
-        'role="tabpanel"',
-        'detailTab === "abstract"',
-        'detailTab === "note"',
-        'detailTab === "cards"',
-    ]:
-        if token not in knowledge_page:
-            errors.append(f"知识库右侧固定信息和标签切换缺少实现：{token}")
+            errors.append(f"历史 PDF 文献回收站恢复缺少实现：{token}")
 
 app_css_path = ROOT / "src" / "app.css"
 if app_css_path.exists():
-    app_css = app_css_path.read_text(encoding="utf-8")
-    for token in [
-        "grid-template-columns: minmax(230px, 22fr) minmax(430px, 46fr) minmax(340px, 32fr)",
-        ".literature-detail-fixed",
-        ".literature-detail-tabs",
-        ".literature-detail-tab-content",
-        "overflow: hidden",
-    ]:
-        if token not in app_css:
-            errors.append(f"知识库加宽文件夹栏或独立滚动缺少样式：{token}")
-
-if knowledge_command_path.exists():
-    knowledge_command = knowledge_command_path.read_text(encoding="utf-8")
-    for command_name in [
-        "literature_folders_list",
-        "literature_folder_create",
-        "literature_folder_update",
-        "literature_folder_delete",
-        "literature_move",
-    ]:
-        if not re.search(rf"pub\s+(?:async\s+)?fn\s+{command_name}\b", knowledge_command):
-            errors.append(f"知识库文件夹后端缺少命令：{command_name}")
-
-
-
-# Stage 3.8 anchored abstract extraction, complete author names, inline editing,
-# and project-overview description.
-if knowledge_page_path.exists():
-    knowledge_page = knowledge_page_path.read_text(encoding="utf-8")
-    for token in [
-        "literature-detail-title",
-        "AuthorSummary",
-        "AuthorEditor",
-        "literature_content_update",
-        "InlineAutosaveField",
-        'onSave={(value) => saveLiteratureContent("abstract", value)}',
-        'onSave={(value) => saveLiteratureContent("note", value)}',
-        "const visible = normalized.slice(0, 3);",
-    ]:
-        if token not in knowledge_page:
-            errors.append(f"Stage 3.8 文献界面缺少实现：{token}")
-    for removed_token in ["CorrespondingAuthors", "作者与通讯作者", "设为通讯作者"]:
-        if removed_token in knowledge_page:
-            errors.append(f"Stage 3.8 仍包含已移除的通讯作者界面：{removed_token}")
-
-if pdf_metadata_path.exists():
-    pdf_metadata = pdf_metadata_path.read_text(encoding="utf-8")
-    for token in [
-        "extract_anchored_abstract",
-        "abstract_anchor_remainder",
-        "choose_abstract_field",
-        "extract_layout_authors",
-        "split_chinese_author_segment",
-        "author_gap_threshold",
-        "MAX_ANALYSIS_PAGES",
-    ]:
-        if token not in pdf_metadata:
-            errors.append(f"Stage 3.8 PDF 识别服务缺少实现：{token}")
-    for removed_token in ["detect_author_details", "has_correspondence_keyword", "nearby_author_email"]:
-        if removed_token in pdf_metadata:
-            errors.append(f"Stage 3.8 仍包含通讯作者自动识别逻辑：{removed_token}")
-
-# Stage 3.9 publisher-cover detection and coordinate-aware abstract extraction.
-if pdf_metadata_path.exists():
-    pdf_metadata = pdf_metadata_path.read_text(encoding="utf-8")
-    for token in [
-        "parse_bbox_pages",
-        "choose_article_page",
-        "publisher_cover_score",
-        "extract_layout_abstract",
-        "line_in_abstract_column",
-        "same_column_abstract",
-    ]:
-        if token == "same_column_abstract":
-            if "skips_publisher_cover_and_extracts_same_column_abstract" not in pdf_metadata:
-                errors.append("Stage 3.9 缺少出版商封面与同栏摘要回归测试")
-        elif token not in pdf_metadata:
-            errors.append(f"Stage 3.9 PDF 版面识别缺少实现：{token}")
-    if '.args(["-f", "1", "-l", "1", "-bbox-layout"' in pdf_metadata:
-        errors.append("Stage 3.9 仍只对 PDF 第 1 页执行 bbox 版面分析")
-    for token in [
-        "recognizes_spaced_english_abstract_label",
-        "extracts_layout_abstract_from_spaced_english_heading",
-        'a[ \\t]*b[ \\t]*s[ \\t]*t[ \\t]*r[ \\t]*a[ \\t]*c[ \\t]*t',
-    ]:
-        if token not in pdf_metadata:
-            errors.append(f"PDF 字间距英文摘要标题识别修复缺少：{token}")
-
-# Stage 3.10 general-purpose PDF recognition hardening.
-if pdf_metadata_path.exists():
-    pdf_metadata = pdf_metadata_path.read_text(encoding="utf-8")
-    for token in [
-        "merge_same_baseline_fragments",
-        "classify_layout_page",
-        "extract_layout_publication_year",
-        "contains_volume_issue_page_pattern",
-        "is_non_publication_date_context",
-        "extract_layout_journal",
-        "extract_layout_keywords",
-        "author_conflicts_with_document_fields",
-        "author_lists_agree",
-        "text_layer_quality",
-        "prefers_layout_author_block_over_noisy_full_text_candidates",
-        "extracts_2002_from_chinese_journal_header_and_ignores_other_dates",
-        "text_year_extraction_stops_at_reference_section",
-    ]:
-        if token not in pdf_metadata:
-            errors.append(f"Stage 3.10 通用 PDF 识别缺少实现或回归测试：{token}")
-    if 'year_source = "PDF 创建或修改日期（低可信）"' not in pdf_metadata:
-        errors.append("Stage 3.10 未降低 PDF 创建日期作为出版年份的置信度")
-    if "references_started" not in pdf_metadata:
-        errors.append("Stage 3.10 未排除参考文献区域中的年份")
-
-
-if knowledge_command_path.exists():
-    knowledge_command = knowledge_command_path.read_text(encoding="utf-8")
-    for token in ["literature_content_update", "author_details", "normalize_author_details"]:
-        if token not in knowledge_command:
-            errors.append(f"Stage 3.8 文献保存逻辑缺少实现：{token}")
-
-if app_css_path.exists():
-    app_css = app_css_path.read_text(encoding="utf-8")
-    for token in [
-        ".literature-detail-title",
-        "text-align: justify",
-        "word-break: normal",
-        "hyphens: none",
-        ".literature-tab-toolbar",
-        ".author-editor-row",
-    ]:
-        if token not in app_css:
-            errors.append(f"Stage 3.8 文献排版缺少样式：{token}")
+    app_css = read_app_css()
+    if "overflow: hidden" not in app_css:
+        errors.append("基础样式缺少 overflow: hidden")
 
 if project_detail_path.exists():
-    project_detail = project_detail_path.read_text(encoding="utf-8")
+    project_detail = read_project_detail_bundle()
     project_overview = (ROOT / "src" / "pages" / "project-detail" / "OverviewTab.tsx").read_text(encoding="utf-8")
     for token in [
         "project-overview-description",
@@ -1566,11 +1431,12 @@ else:
 
 if sidebar_path.exists():
     sidebar_source = sidebar_path.read_text(encoding="utf-8")
-    achievement_position = sidebar_source.find('label: "成果墙"')
+    daily_group_pos = sidebar_source.find('label: "每日工作台"')
+    research_group_pos = sidebar_source.find('label: "科研与资产"')
     capture_position = sidebar_source.find('label: "快速记录"')
     review_position = sidebar_source.find('label: "日复盘"')
-    if not (achievement_position >= 0 and achievement_position < capture_position < review_position):
-        errors.append("侧边栏中的快速记录必须位于成果墙之后、日复盘之前")
+    if not (daily_group_pos >= 0 and daily_group_pos < capture_position < review_position < research_group_pos):
+        errors.append("侧边栏分组顺序应保持每日工作台（含快速记录、日复盘）在科研与资产之前")
 
 if system_command_path.exists():
     system_source = system_command_path.read_text(encoding="utf-8")
@@ -1617,7 +1483,7 @@ if file_action_menu_path.exists():
             errors.append(f"统一文件操作菜单缺少实现：{token}")
 
 if project_detail_path.exists():
-    project_detail = project_detail_path.read_text(encoding="utf-8")
+    project_detail = read_project_detail_bundle()
     for token in [
         'import { FileActionMenu, type FileActionMenuItem } from "../components/FileActionMenu"',
         "moreMenuAnchor",
@@ -1647,10 +1513,9 @@ else:
     errors.append("桌面文件快捷键 Hook 缺失")
 
 for relative_path in [
-    "src/pages/ProjectDetailPage.tsx",
+    "src/pages/project-detail/FilesTab.tsx",
     "src/pages/PersonalFilesPage.tsx",
     "src/pages/CompetitionProjectsPage.tsx",
-    "src/pages/KnowledgePage.tsx",
 ]:
     page_path = ROOT / relative_path
     if not page_path.exists():
@@ -1661,7 +1526,7 @@ for relative_path in [
             errors.append(f"v1.1-A 文件操作入口未统一：{relative_path} 缺少 {token}")
 
 if app_css_path.exists():
-    app_css = app_css_path.read_text(encoding="utf-8")
+    app_css = read_app_css()
     for token in [
         ".floating-menu",
         "position: fixed",
@@ -1730,7 +1595,7 @@ for forbidden in [
         errors.append(f"前端仍包含 Markdown 输入或展示：{forbidden}")
 
 if project_detail_path.exists():
-    project_detail = project_detail_path.read_text(encoding="utf-8")
+    project_detail = read_project_detail_bundle()
     compact_header = '<thead><tr><th>文件名</th><th>版本</th><th className="file-actions-heading">操作</th></tr></thead>'
     if compact_header not in project_detail:
         errors.append("项目文件列表未精简为文件名、版本和操作")
@@ -1765,7 +1630,7 @@ if project_detail_path.exists():
             errors.append(f"项目页未完成纯文本改造：{token}")
 
 if app_css_path.exists():
-    app_css = app_css_path.read_text(encoding="utf-8")
+    app_css = read_app_css()
     for token in [".text-editor", ".text-view", ".experiment-text-surface", ".file-table { min-width: 660px"]:
         if token not in app_css:
             errors.append(f"Stage 3.13 样式缺少：{token}")
@@ -1964,7 +1829,7 @@ else:
 
 app_css_path = ROOT / "src" / "app.css"
 if app_css_path.exists():
-    app_css = app_css_path.read_text(encoding="utf-8")
+    app_css = read_app_css()
     for token in [
         '.pdf-editor-highlight-layer > span[data-kind="search"]',
         '.pdf-editor-highlight-layer > span[data-focused="true"]',
@@ -2004,7 +1869,7 @@ if tauri_config_path.exists():
 
 project_detail_path = ROOT / "src" / "pages" / "ProjectDetailPage.tsx"
 if project_detail_path.exists():
-    project_detail_source = project_detail_path.read_text(encoding="utf-8")
+    project_detail_source = read_project_detail_bundle()
     if "仅保留最近 3 个版本" not in project_detail_source:
         errors.append("项目文件历史版本提示未更新为最近 3 版")
 
@@ -2033,7 +1898,7 @@ if confirm_path.exists():
         errors.append("统一删除确认工具不应回退到浏览器 window.confirm")
 
 if app_css_path.exists():
-    app_css = app_css_path.read_text(encoding="utf-8")
+    app_css = read_app_css()
     for token in [
         ".todo-board-card { display: flex; flex-direction: column; height: 430px; min-height: 430px; max-height: 430px; overflow: hidden",
         ".todo-board-scroll { min-height: 0; flex: 1; overflow: auto",
@@ -2046,12 +1911,17 @@ confirmation_checks = {
     "src/pages/DashboardPage.tsx": ["confirmDelete(prompt)", "todo_delete"],
     "src/pages/ProjectDetailPage.tsx": ["projectDeleteOpen", 'title="确认删除项目"', "requestProjectDelete", "projectDeleting", "confirmDelete(`确定将“${file.displayName}”移入回收站", "project_delete", "managed_file_delete"],
     "src/pages/QuickCapturesPage.tsx": ['confirmDelete("确定将这条快速记录移入回收站', "quick_capture_delete"],
-    "src/pages/KnowledgePage.tsx": ["confirmDelete(`确定将“${item.title}”移入回收站", "confirmDelete(`确定删除“${label}”吗", "literature_delete", 'title="删除文件夹"', "确认删除"],
+    "src/components/AllKnowledgeCardsModal.tsx": ["confirmDelete(`确定删除知识卡片", "knowledge_card_delete"],
     "src/pages/ProjectsPage.tsx": ["confirmDelete(`确定删除阶段", ">删除</button>"],
     "src/pages/TrashPage.tsx": ["confirmPermanentDelete", "trash_purge_many"],
 }
 confirmation_companions = {
-    "src/pages/ProjectDetailPage.tsx": ["src/lib/projectWorkspace.ts", "src/lib/projectFiles.ts"],
+    "src/pages/ProjectDetailPage.tsx": [
+        "src/pages/project-detail/FilesTab.tsx",
+        "src/pages/project-detail/ExperimentsTab.tsx",
+        "src/lib/projectWorkspace.ts",
+        "src/lib/projectFiles.ts",
+    ],
 }
 for relative_path, tokens in confirmation_checks.items():
     source_path = ROOT / relative_path
@@ -2093,7 +1963,7 @@ if dashboard_path.exists():
         errors.append("首页板块顺序应为：今日三件事 → 倒计时 → 今日日程 → TODO → 进行中的项目")
 
 if app_css_path.exists():
-    app_css = app_css_path.read_text(encoding="utf-8")
+    app_css = read_app_css()
     for token in [
         ".dashboard-workspace-v2",
         "grid-template-columns: repeat(4, minmax(0, 1fr))",
@@ -2104,7 +1974,7 @@ if app_css_path.exists():
             errors.append(f"E-P-C 工作台或 PDF 稳定性样式缺少：{token}")
 
 if project_detail_path.exists():
-    project_detail = project_detail_path.read_text(encoding="utf-8")
+    project_detail = read_project_detail_bundle()
     for token in [
         "projectDeleteOpen",
         "requestProjectDelete",
@@ -2152,16 +2022,9 @@ if quick_page_final.exists():
         if token not in quick_source:
             errors.append(f"快速记录转换闭环缺少实现：{token}")
 
-knowledge_page_final = ROOT / "src" / "pages" / "KnowledgePage.tsx"
-if knowledge_page_final.exists():
-    knowledge_source = knowledge_page_final.read_text(encoding="utf-8")
-    for token in ["literature_reveal", "打开 PDF 所在文件夹"]:
-        if token not in knowledge_source:
-            errors.append(f"文献物理目录入口缺少实现：{token}")
-
 project_detail_final = ROOT / "src" / "pages" / "ProjectDetailPage.tsx"
 if project_detail_final.exists():
-    project_source = project_detail_final.read_text(encoding="utf-8")
+    project_source = read_project_detail_bundle()
     for token in ["打开项目文件夹"]:
         if token not in project_source:
             errors.append(f"项目物理目录入口缺少实现：{token}")
@@ -2250,7 +2113,7 @@ try:
     project_detail_ui = project_page + project_overview_tab + project_tasks_tab
     project_workspace = (ROOT / "src" / "lib" / "projectWorkspace.ts").read_text(encoding="utf-8")
     types_source = (ROOT / "src" / "types.ts").read_text(encoding="utf-8")
-    css_source = (ROOT / "src" / "app.css").read_text(encoding="utf-8")
+    css_source = read_app_css()
 
     for token in [
         "pub fn task_update",
@@ -2298,7 +2161,6 @@ try:
     for token in [
         "taskCount: number",
         "ProjectStagesSaveInput",
-        "TaskUpdateInput",
     ]:
         if token not in types_source:
             errors.append(f"阶段 B2 前端类型缺少：{token}")
@@ -2327,19 +2189,19 @@ try:
     dashboard_source = (ROOT / "src" / "pages" / "DashboardPage.tsx").read_text(encoding="utf-8")
     review_source = (ROOT / "src" / "pages" / "ReviewPage.tsx").read_text(encoding="utf-8")
     calendar_source = (ROOT / "src" / "pages" / "CalendarPage.tsx").read_text(encoding="utf-8")
-    knowledge_source = (ROOT / "src" / "pages" / "KnowledgePage.tsx").read_text(encoding="utf-8")
+    cards_modal_source = (ROOT / "src" / "components" / "AllKnowledgeCardsModal.tsx").read_text(encoding="utf-8")
     topbar_source = (ROOT / "src" / "components" / "Topbar.tsx").read_text(encoding="utf-8")
     app_source = (ROOT / "src" / "App.tsx").read_text(encoding="utf-8")
-    css_source = (ROOT / "src" / "app.css").read_text(encoding="utf-8")
+    css_source = read_app_css()
 
     for token in ["daily_focus_tasks", "export_records", "operation_logs", "entity_type", "file_watch_enabled"]:
         if token not in migration_011:
             errors.append(f"迁移 011 缺少阶段 B/C/D 数据结构：{token}")
     for command in [
-        "daily_focus_get", "daily_focus_save", "calendar_event_update", "calendar_event_delete",
+        "daily_focus_get", "daily_focus_save",
         "reminders_due", "notification_mark_read", "notifications_mark_all_read",
         "countdown_create", "countdown_update", "countdown_delete",
-        "literature_projects_set", "knowledge_card_update", "knowledge_card_delete",
+        "knowledge_card_update", "knowledge_card_delete",
         "data_export", "project_report_export", "system_health_get", "diagnostics_export",
         "managed_files_scan_all",
     ]:
@@ -2357,15 +2219,15 @@ try:
     for token in ["app:save-current", "beforeunload", "queueSave", "flushPendingSave"]:
         if token not in review_source:
             errors.append(f"阶段 B4 日复盘保存保护缺少：{token}")
-    for token in ["calendar_event_update", "calendar_event_delete", "reminderMinutes"]:
+    for token in ["calendar_remote_event_update", "calendar_remote_event_delete"]:
         if token not in calendar_source:
             errors.append(f"阶段 B5 日历维护缺少：{token}")
     for token in ["notification_mark_read", "notifications_mark_all_read", "notification--unread"]:
         if token not in topbar_source:
             errors.append(f"阶段 B6 通知闭环缺少：{token}")
-    for token in ["literature_projects_set", "knowledge_card_update", "knowledge_card_delete", "ProjectChecklist"]:
-        if token not in knowledge_source:
-            errors.append(f"阶段 B7 知识关联闭环缺少：{token}")
+    for token in ["knowledge_card_update", "knowledge_card_delete", "ProjectChecklist"]:
+        if token not in cards_modal_source:
+            errors.append(f"阶段 B7 知识卡片闭环缺少：{token}")
     for token in ["managed_files_scan_all", "system_health_get", "data_export", "project_report_export", "data_delete_all"]:
         if token not in settings_source:
             errors.append(f"阶段 B/C 设置入口缺少：{token}")
@@ -2424,8 +2286,7 @@ try:
     for command in [
         "mail_accounts_summary", "mail_accounts_list", "mail_account_test",
         "mail_account_save", "mail_account_set_enabled", "mail_account_delete",
-        "mail_folders_list", "mail_messages_list", "mail_message_get",
-        "mail_threads_list", "mail_thread_get",
+        "mail_folders_list", "mail_threads_list", "mail_thread_get",
     ]:
         if not re.search(rf"pub\s+(?:async\s+)?fn\s+{command}\b", mail_commands):
             errors.append(f"E2.1 邮件后端缺少命令：{command}")
@@ -2508,7 +2369,7 @@ try:
     workspace_source = (ROOT / "src-tauri" / "src" / "services" / "workspace.rs").read_text(encoding="utf-8")
     workflow_source = (ROOT / "src-tauri" / "src" / "commands" / "workflow.rs").read_text(encoding="utf-8")
     lib_source = (ROOT / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
-    project_source = (ROOT / "src" / "pages" / "ProjectDetailPage.tsx").read_text(encoding="utf-8")
+    project_source = read_project_detail_bundle()
     types_source = (ROOT / "src" / "types.ts").read_text(encoding="utf-8")
 
     if '#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]' not in main_source:
@@ -2526,15 +2387,12 @@ try:
             errors.append(f"Windows Explorer 文件定位缺少实现：{token}")
     if "SHOpenFolderAndSelectItems" in files_source or "SHParseDisplayName" in files_source:
         errors.append("文件定位仍使用会错误跳转到文档目录的 Shell PIDL 实现")
-    for source_name, source in [("KnowledgePage", (ROOT / "src" / "pages" / "KnowledgePage.tsx").read_text(encoding="utf-8")), ("ProjectDetailPage", project_source)]:
-        if 'command<string>("literature_reveal"' in source:
-            errors.append(f"{source_name} 仍把文献路径往返传给前端，未使用后端直接定位")
-    if "files::reveal_existing_path(Path::new(&path))" not in knowledge_commands:
+    if 'command<string>("literature_reveal"' in project_source:
+        errors.append("ProjectDetailPage 仍把文献路径往返传给前端，未使用后端直接定位")
+    if "files::reveal_existing_path(&path)" not in knowledge_commands:
         errors.append("文献定位命令未在 Rust 后端直接调用 Explorer")
 
     for token in [
-        "pub fn folder_parent_path",
-        "None => Ok(literature_root(root))",
         "return Ok(literature_uncategorized_dir(root))",
         'LITERATURE_STORAGE_LAYOUT_VERSION: &str = "2"',
         "literature_storage_reconcile_needed",
@@ -2543,8 +2401,6 @@ try:
         if token not in workspace_source:
             errors.append(f"文献根级文件夹布局修复缺少实现：{token}")
 
-    if knowledge_commands.count("workspace::folder_parent_path") < 2:
-        errors.append("文献文件夹新建或移动仍可能把根级分类放入未分类目录")
     for token in [
         "cleanup_legacy_root_folder_artifacts",
         "remove_empty_directory_tree",
@@ -2614,7 +2470,7 @@ except Exception as exc:
 # Unified page-title row checks.
 try:
     page_header_source = (ROOT / "src" / "components" / "PageHeader.tsx").read_text(encoding="utf-8")
-    css_source = (ROOT / "src" / "app.css").read_text(encoding="utf-8")
+    css_source = read_app_css()
     if "hasNavigationContext" not in page_header_source:
         errors.append("页面标题组件仍会渲染空面包屑行")
     if "page-header__description" in page_header_source:
@@ -2636,25 +2492,16 @@ try:
     if not windows or windows[0].get("dragDropEnabled") is not True:
         errors.append("Tauri 主窗口未显式启用原生文件拖拽")
     file_drop_service = (ROOT / "src-tauri" / "src" / "services" / "file_drop.rs").read_text(encoding="utf-8")
-    system_source = (ROOT / "src-tauri" / "src" / "commands" / "system.rs").read_text(encoding="utf-8")
     lib_source = (ROOT / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
-    knowledge_source = (ROOT / "src" / "pages" / "KnowledgePage.tsx").read_text(encoding="utf-8")
     drop_source = (ROOT / "src" / "lib" / "pdfDrop.ts").read_text(encoding="utf-8")
-    for token in ["WebviewEvent::DragDrop", "app-file-drop", "process_is_elevated"]:
+    for token in ["WebviewEvent::DragDrop", "app-file-drop"]:
         if token not in file_drop_service:
-            errors.append(f"Rust PDF 拖拽桥接缺少：{token}")
-    if "pub fn drag_drop_diagnostics" not in system_source:
-        errors.append("缺少拖拽诊断命令")
-    if ".on_webview_event(" not in lib_source or "commands::system::drag_drop_diagnostics" not in lib_source:
-        errors.append("Rust 拖拽桥接或诊断命令未注册")
-    for token in ["subscribePdfFileDrop", "rust-bridge", "tauri-api", "DUPLICATE_EVENT_WINDOW_MS"]:
+            errors.append(f"Rust 文件拖拽桥接缺少：{token}")
+    if ".on_webview_event(" not in lib_source:
+        errors.append("Rust 拖拽桥接未注册")
+    for token in ["subscribeFileDrop", "rust-bridge", "tauri-api", "DUPLICATE_EVENT_WINDOW_MS"]:
         if token not in drop_source:
-            errors.append(f"前端 PDF 拖拽双通道缺少：{token}")
-    for token in ["pdf-drop-status", "pdf-drop-diagnostic", "selectDroppedPdfPaths", "subscribePdfFileDrop"]:
-        if token not in knowledge_source:
-            errors.append(f"知识库 PDF-only 拖拽界面缺少：{token}")
-    if "drag_drop_diagnostics" in knowledge_source:
-        errors.append("知识库仍启用管理员权限拖拽提示；当前产品规则要求关闭该提示")
+            errors.append(f"前端文件拖拽双通道缺少：{token}")
 except Exception as exc:
     errors.append(f"PDF 原生拖拽加固检查失败：{exc}")
 
@@ -2746,7 +2593,7 @@ try:
             errors.append(f"Asset Protocol 数据目录切换保护缺少：{token}")
     for token in [
         "code_verifier", "refresh_token", "127.0.0.1", "access_token",
-        "client_secret", "Invoke-OAuthToken", "accessToken=", "refreshToken=",
+        "client_secret", "TcpListener", "post_token_request", "access_token_for_credential",
     ]:
         if token not in oauth_service:
             errors.append(f"E2 OAuth2 PKCE/令牌交换/刷新缺少：{token}")
@@ -2757,11 +2604,11 @@ try:
             errors.append(f"E2 邮件工作台缺少：{token}")
 
     for token in [
-        "pdf_reader_prepare", "pdf_reading_state_save", "pdf_bookmark_toggle",
-        "pdf_bookmark_set", "pdf_page_text_get", "pdf_annotation_save", "pdf_text_search",
+        "pdf_reader_prepare", "pdf_reading_state_save",
+        "pdf_bookmark_set", "pdf_annotation_save", "pdf_text_search",
         "pdf_ocr_index",
     ]:
-        if f"pub " not in pdf_commands or token not in pdf_commands:
+        if not re.search(rf"pub\s+(?:async\s+)?fn\s+{token}\b", pdf_commands):
             errors.append(f"E3 PDF 阅读命令缺少：{token}")
         if f"commands::pdf_reader::{token}" not in lib_source:
             errors.append(f"E3 PDF 阅读命令未注册：{token}")
@@ -2780,12 +2627,6 @@ try:
         errors.append("E3 PDF 阅读页面不应绕过 pdfWorkspace 直接调用后端")
     if 'path="knowledge/:id/read"' not in app_source:
         errors.append("E3 应用路由缺少 PDF 阅读页面")
-    for token in ["last_read_page", "total_pages", "reading_progress"]:
-        if token not in knowledge_source:
-            errors.append(f"知识库列表缺少阅读进度字段：{token}")
-    for token in ["lastReadPage", "totalPages", "readingProgress"]:
-        if token not in types_source:
-            errors.append(f"前端文献类型缺少阅读进度字段：{token}")
 
     for token in ["registerActionTypes", "onAction", "actionPath"]:
         if token not in reminder_source:
@@ -2846,15 +2687,16 @@ except Exception as exc:
     errors.append(f"完整 E 阶段检查失败：{exc}")
 
 try:
-    project_detail_source = (ROOT / "src/pages/ProjectDetailPage.tsx").read_text(encoding="utf-8")
-    competition_page_source = (ROOT / "src/pages/CompetitionProjectsPage.tsx").read_text(encoding="utf-8")
-    personal_page_source = (ROOT / "src/pages/PersonalFilesPage.tsx").read_text(encoding="utf-8")
+    project_detail_source = read_project_detail_bundle()
+    shared_drop_source = (ROOT / "src/hooks/useFileDropZone.ts").read_text(encoding="utf-8")
+    competition_page_source = (ROOT / "src/pages/CompetitionProjectsPage.tsx").read_text(encoding="utf-8") + "\n" + shared_drop_source
+    personal_page_source = (ROOT / "src/pages/PersonalFilesPage.tsx").read_text(encoding="utf-8") + "\n" + shared_drop_source
     sidebar_source = (ROOT / "src/components/Sidebar.tsx").read_text(encoding="utf-8")
     app_source = (ROOT / "src/App.tsx").read_text(encoding="utf-8")
     competition_command_source = (ROOT / "src-tauri/src/commands/competitions.rs").read_text(encoding="utf-8")
     personal_command_source = (ROOT / "src-tauri/src/commands/personal_files.rs").read_text(encoding="utf-8")
     trash_source = (ROOT / "src-tauri/src/services/trash.rs").read_text(encoding="utf-8")
-    app_css_source = (ROOT / "src/app.css").read_text(encoding="utf-8")
+    app_css_source = read_app_css()
     drop_source = (ROOT / "src/lib/pdfDrop.ts").read_text(encoding="utf-8")
     backup_source = (ROOT / "src-tauri/src/services/backup.rs").read_text(encoding="utf-8")
     reset_source = (ROOT / "src-tauri/src/services/data_reset.rs").read_text(encoding="utf-8")
@@ -2865,7 +2707,6 @@ try:
     import_operation_source = (ROOT / "src-tauri/src/services/import_operation.rs").read_text(encoding="utf-8")
     import_tree_source = (ROOT / "src-tauri/src/services/import_tree.rs").read_text(encoding="utf-8")
     history_source = (ROOT / "src-tauri/src/services/independent_file_history.rs").read_text(encoding="utf-8")
-    knowledge_page_source = (ROOT / "src/pages/KnowledgePage.tsx").read_text(encoding="utf-8")
     knowledge_command_source = (ROOT / "src-tauri/src/commands/knowledge.rs").read_text(encoding="utf-8")
     file_command_source = (ROOT / "src-tauri/src/commands/files.rs").read_text(encoding="utf-8")
 
@@ -2979,7 +2820,7 @@ try:
     if '"competition-files"' not in backup_source:
         errors.append("独立竞赛文件未接入完整备份/恢复")
     for token in [
-        "const BACKUP_FORMAT_VERSION: i64 = 3",
+        "const BACKUP_FORMAT_VERSION: i64 = 4",
         "BackupManifestFile",
         "data_directories",
         "file_count",
@@ -2994,7 +2835,7 @@ try:
             errors.append(f"v1.1-B 备份完整性验证缺少：{token}")
     system_command_source = (ROOT / "src-tauri/src/commands/system.rs").read_text(encoding="utf-8")
     settings_page_source = (ROOT / "src/pages/SettingsPage.tsx").read_text(encoding="utf-8")
-    if "pub fn backup_verify" not in system_command_source or "commands::system::backup_verify" not in lib_source_personal:
+    if not re.search(r"pub\s+(?:async\s+)?fn\s+backup_verify\b", system_command_source) or "commands::system::backup_verify" not in lib_source_personal:
         errors.append("v1.1-B 手动备份验证命令缺少或未注册")
     for token in [
         'command<BackupVerificationReport>("backup_create"',
@@ -3087,7 +2928,7 @@ try:
     ]:
         if token not in lib_source_personal:
             errors.append(f"025 历史/文件夹定位 Tauri 命令未注册：{token}")
-    if "literature_folder_reveal" not in knowledge_page_source or "pub fn literature_folder_reveal" not in knowledge_command_source:
+    if "pub fn literature_folder_reveal" not in knowledge_command_source:
         errors.append("知识库实体文件夹缺少打开文件夹位置能力")
     if "project_file_folder_reveal" not in project_files_source or "pub fn project_file_folder_reveal" not in file_command_source:
         errors.append("科研项目实体文件夹缺少打开文件夹位置能力")
@@ -3179,7 +3020,7 @@ try:
         "pdf_annotations_export_pdf",
         "pdf_bookmark_delete",
     ]:
-        if f"pub fn {token}" not in pdf_commands_final:
+        if not re.search(rf"pub\s+(?:async\s+)?fn\s+{token}\b", pdf_commands_final):
             errors.append(f"PDF C6 批注工作流后端缺少：{token}")
         if f"commands::pdf_reader::{token}" not in lib_final:
             errors.append(f"PDF C6 Tauri 命令未注册：{token}")
@@ -3264,7 +3105,7 @@ try:
     lib_v11c = (ROOT / "src-tauri/src/lib.rs").read_text(encoding="utf-8")
     settings_v11c = (ROOT / "src/pages/SettingsPage.tsx").read_text(encoding="utf-8")
     types_v11c = (ROOT / "src/types.ts").read_text(encoding="utf-8")
-    css_v11c = (ROOT / "src/app.css").read_text(encoding="utf-8")
+    css_v11c = read_app_css()
     backup_v11c = (ROOT / "src-tauri/src/services/backup.rs").read_text(encoding="utf-8")
 
     for token in [
@@ -3283,7 +3124,7 @@ try:
     for token in ["HealthStorageItem", "HealthCleanupResult", "storage: HealthStorageItem[]"]:
         if token not in types_v11c:
             errors.append(f"v1.1-C 前端健康类型缺少：{token}")
-    if "pub fn system_health_cleanup" not in workflow_v11c:
+    if not re.search(r"pub\s+(?:async\s+)?fn\s+system_health_cleanup\b", workflow_v11c):
         errors.append("v1.1-C 系统健康清理命令缺少")
     if "commands::workflow::system_health_cleanup" not in lib_v11c:
         errors.append("v1.1-C 系统健康清理命令未注册")
@@ -3320,7 +3161,7 @@ try:
     state_source = (ROOT / "src-tauri/src/state.rs").read_text(encoding="utf-8")
     system_source = (ROOT / "src-tauri/src/commands/system.rs").read_text(encoding="utf-8")
     lib_source = (ROOT / "src-tauri/src/lib.rs").read_text(encoding="utf-8")
-    css_source = (ROOT / "src/app.css").read_text(encoding="utf-8")
+    css_source = read_app_css()
 
     for token in ["client_error_log", "错误摘要已写入诊断日志", "返回首页", "重新加载界面"]:
         if token not in module_boundary:
@@ -3445,12 +3286,13 @@ try:
     search_models = (ROOT / "src-tauri/src/models.rs").read_text(encoding="utf-8")
     search_types = (ROOT / "src/types.ts").read_text(encoding="utf-8")
     topbar_v11e = (ROOT / "src/components/Topbar.tsx").read_text(encoding="utf-8")
-    project_v11e = (ROOT / "src/pages/ProjectDetailPage.tsx").read_text(encoding="utf-8")
+    project_v11e = read_project_detail_bundle()
     personal_v11e = (ROOT / "src/pages/PersonalFilesPage.tsx").read_text(encoding="utf-8")
     competition_v11e = (ROOT / "src/pages/CompetitionProjectsPage.tsx").read_text(encoding="utf-8")
-    knowledge_v11e = (ROOT / "src/pages/KnowledgePage.tsx").read_text(encoding="utf-8")
+    zotero_v11e = (ROOT / "src/pages/ZoteroKnowledgePage.tsx").read_text(encoding="utf-8")
+    cards_modal_v11e = (ROOT / "src/components/AllKnowledgeCardsModal.tsx").read_text(encoding="utf-8")
     pdf_v11e = (ROOT / "src/pages/PdfReaderPage.tsx").read_text(encoding="utf-8")
-    css_v11e = (ROOT / "src/app.css").read_text(encoding="utf-8")
+    css_v11e = read_app_css()
     db_tests_v11e = (ROOT / "src-tauri/tests/database.rs").read_text(encoding="utf-8")
     data_reset_v11e = (ROOT / "src-tauri/src/services/data_reset.rs").read_text(encoding="utf-8")
 
@@ -3481,7 +3323,7 @@ try:
         (project_v11e, ["focusTaskId", "preferredId", "focusFileId", "search-context-focus"], "科研项目深链"),
         (personal_v11e, ["requestedFileId", "requestedFolderId", "data-personal-file-id"], "个人文件深链"),
         (competition_v11e, ["requestedCompetitionId", "requestedFileId", "data-competition-file-id"], "竞赛深链"),
-        (knowledge_v11e, ["requestedCardId", "focusCardId", "data-knowledge-card-id"], "知识卡片深链"),
+        (zotero_v11e + cards_modal_v11e, ["requestedCardId", "focusCardId", "data-knowledge-card-id"], "知识卡片深链"),
         (pdf_v11e, ["deepLinkHandledRef", 'searchParams.get("annotation")', 'searchParams.get("page")', 'searchParams.get("search")'], "PDF 深链"),
     ]:
         for token in tokens:
@@ -3503,7 +3345,7 @@ try:
     pdf_page_v11f = (ROOT / "src/pages/PdfReaderPage.tsx").read_text(encoding="utf-8")
     pdf_editor_v11f = (ROOT / "src/components/PdfEditorWorkspace.tsx").read_text(encoding="utf-8")
     thumbnails_v11f = (ROOT / "src/components/PdfThumbnailNavigator.tsx").read_text(encoding="utf-8")
-    css_v11f = (ROOT / "src/app.css").read_text(encoding="utf-8")
+    css_v11f = read_app_css()
     for token in [
         "PDF_DEBUG_ENABLED = import.meta.env.DEV", "PdfDebugStats", "Ctrl+Shift+D",
         "pdf-debug-monitor", "renderRange", "pendingRenderCount", "ocrCacheSize", "workerStatus",
@@ -3529,7 +3371,7 @@ try:
     progress_v11g = (ROOT / "src/components/ProgressBar.tsx").read_text(encoding="utf-8")
     skeleton_v11g = (ROOT / "src/components/Skeleton.tsx").read_text(encoding="utf-8")
     empty_v11g = (ROOT / "src/components/EmptyState.tsx").read_text(encoding="utf-8")
-    css_v11g = (ROOT / "src/app.css").read_text(encoding="utf-8")
+    css_v11g = read_app_css()
     for token in ["ArrowDown", "ArrowUp", 'role="menuitem"', "items[nextIndex]?.focus()"]:
         if token not in floating_v11g:
             errors.append(f"v1.1-G 浮层菜单键盘一致性缺少：{token}")
@@ -3559,7 +3401,7 @@ try:
     critical_v11h = (ROOT / "src/components/CriticalErrorModal.tsx").read_text(encoding="utf-8")
     modal_v11h = (ROOT / "src/components/Modal.tsx").read_text(encoding="utf-8")
     settings_v11h = (ROOT / "src/pages/SettingsPage.tsx").read_text(encoding="utf-8")
-    css_v11h = (ROOT / "src/app.css").read_text(encoding="utf-8")
+    css_v11h = read_app_css()
     for token in ["查看详情", "transient-notice__details", "detailsOpen", 'tone === "error" ? 8000 : 5000']:
         if token not in transient_v11h:
             errors.append(f"v1.1-H 普通错误详情反馈缺少：{token}")
@@ -3580,7 +3422,7 @@ except Exception as exc:
 # v1.1-I / J.2 PDF reading marks: one passage owns highlight + optional note + bookmark state.
 try:
     pdf_v11i = (ROOT / "src/pages/PdfReaderPage.tsx").read_text(encoding="utf-8")
-    css_v11i = (ROOT / "src/app.css").read_text(encoding="utf-8")
+    css_v11i = read_app_css()
     for token in [
         'type ReaderTab = "search" | "marks";',
         'type ReadingMarkFilter = "all" | "bookmark" | PdfAnnotation["annotationType"];',

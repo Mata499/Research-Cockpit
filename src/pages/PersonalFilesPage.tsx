@@ -14,16 +14,22 @@ import {
   MoreHorizontal,
   Pencil,
   Trash2,
-  UploadCloud,
 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useSearchParams } from "react-router";
 import { EmptyState } from "../components/EmptyState";
 import { FileActionMenu, type FileActionMenuItem } from "../components/FileActionMenu";
+import {
+  FileBreadcrumbs,
+  FileDropOverlay,
+  FileVersionHistoryModal,
+  type BreadcrumbCrumb,
+} from "../components/FileBrowserParts";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
 import { TransientNotice } from "../components/TransientNotice";
+import { useFileDropZone } from "../hooks/useFileDropZone";
 import { useFileKeyboardShortcuts } from "../hooks/useFileKeyboardShortcuts";
 import { command } from "../lib/backend";
 import {
@@ -33,95 +39,31 @@ import {
   isSupportedArchive,
 } from "../lib/archiveExtraction";
 import { requestConfirm } from "../lib/confirm";
+import { buildFolderChain, buildFolderLabels, folderDescendants } from "../lib/folderTree";
+import { formatBytes } from "../lib/format";
 import { NEW_FILE_TEMPLATES, type NewFileKind } from "../lib/newFileTemplates";
-import { selectDroppedFilePaths, subscribeFileDrop } from "../lib/pdfDrop";
-import { formatBeijingDateTime } from "../lib/timezone";
+import { selectDroppedFilePaths } from "../lib/pdfDrop";
 import type { FileVersion, PersonalFileFolder, PersonalFileItem, PersonalFilesImportResult } from "../types";
-
-interface FolderCrumb {
-  id: string;
-  name: string;
-}
 
 type RenameTarget = { kind: "folder"; id: string; name: string } | { kind: "file"; id: string; name: string };
 type MoveTarget = { kind: "folder"; id: string; name: string } | { kind: "file"; id: string; name: string };
-
-function buildFolderCrumbs(folders: PersonalFileFolder[], folderId: string | null) {
-  if (!folderId) return [] as FolderCrumb[];
-  const byId = new Map(folders.map((folder) => [folder.id, folder]));
-  const chain: FolderCrumb[] = [];
-  const seen = new Set<string>();
-  let cursor: string | null = folderId;
-  while (cursor && !seen.has(cursor)) {
-    seen.add(cursor);
-    const folder = byId.get(cursor);
-    if (!folder) break;
-    chain.unshift({ id: folder.id, name: folder.name });
-    cursor = folder.parentId;
-  }
-  return chain;
-}
-
-const formatBytes = (value: number) => {
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
-  return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`;
-};
 
 function baseName(name: string) {
   const index = name.lastIndexOf(".");
   return index > 0 ? name.slice(0, index) : name;
 }
 
-function folderLabels(folders: PersonalFileFolder[]) {
-  const byId = new Map(folders.map((folder) => [folder.id, folder]));
-  const labels = new Map<string, string>();
-  const resolve = (folder: PersonalFileFolder, visiting = new Set<string>()): string => {
-    const existing = labels.get(folder.id);
-    if (existing) return existing;
-    if (visiting.has(folder.id)) return folder.name;
-    visiting.add(folder.id);
-    const parent = folder.parentId ? byId.get(folder.parentId) : undefined;
-    const label = parent ? `${resolve(parent, visiting)} / ${folder.name}` : folder.name;
-    labels.set(folder.id, label);
-    return label;
-  };
-  folders.forEach((folder) => resolve(folder));
-  return labels;
-}
-
-function folderDescendants(folders: PersonalFileFolder[], rootId: string): Set<string> {
-  const children = new Map<string, string[]>();
-  for (const folder of folders) {
-    if (!folder.parentId) continue;
-    const ids = children.get(folder.parentId) ?? [];
-    ids.push(folder.id);
-    children.set(folder.parentId, ids);
-  }
-  const descendants = new Set<string>();
-  const queue = [...(children.get(rootId) ?? [])];
-  while (queue.length) {
-    const id = queue.shift();
-    if (!id || descendants.has(id)) continue;
-    descendants.add(id);
-    queue.push(...(children.get(id) ?? []));
-  }
-  return descendants;
-}
-
 export function PersonalFilesPage() {
   const [searchParams] = useSearchParams();
   const requestedFileId = searchParams.get("file") ?? "";
   const requestedFolderId = searchParams.get("folder");
-  const deepLinkFolderAppliedRef = useRef(false);
+  const appliedRequestedFolderRef = useRef<string | null>(null);
   const [folders, setFolders] = useState<PersonalFileFolder[]>([]);
   const [allFolders, setAllFolders] = useState<PersonalFileFolder[]>([]);
   const [files, setFiles] = useState<PersonalFileItem[]>([]);
-  const [crumbs, setCrumbs] = useState<FolderCrumb[]>([]);
+  const [crumbs, setCrumbs] = useState<BreadcrumbCrumb[]>([]);
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
-  const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [folderOpen, setFolderOpen] = useState(false);
@@ -147,7 +89,7 @@ export function PersonalFilesPage() {
   const lastAutoFileSyncAtRef = useRef(0);
   const currentFolderId = crumbs.at(-1)?.id ?? null;
   const currentFolderRef = useRef<string | null>(null);
-  const labels = useMemo(() => folderLabels(allFolders), [allFolders]);
+  const labels = useMemo(() => buildFolderLabels(allFolders), [allFolders]);
   const moveFolderOptions = useMemo(() => {
     if (moveTarget?.kind !== "folder") return allFolders;
     const excluded = folderDescendants(allFolders, moveTarget.id);
@@ -243,11 +185,11 @@ export function PersonalFilesPage() {
   }, [load]);
 
   useEffect(() => {
-    if (deepLinkFolderAppliedRef.current || !allFolders.length) return;
-    deepLinkFolderAppliedRef.current = true;
-    const targetCrumbs = buildFolderCrumbs(allFolders, requestedFolderId);
-    if (requestedFolderId && targetCrumbs.at(-1)?.id !== requestedFolderId) return;
-    if (requestedFolderId) setCrumbs(targetCrumbs);
+    if (!requestedFolderId || appliedRequestedFolderRef.current === requestedFolderId || !allFolders.length) return;
+    const targetCrumbs = buildFolderChain(allFolders, requestedFolderId).map((folder) => ({ id: folder.id, name: folder.name }));
+    if (targetCrumbs.at(-1)?.id !== requestedFolderId) return;
+    appliedRequestedFolderRef.current = requestedFolderId;
+    setCrumbs(targetCrumbs);
   }, [allFolders, requestedFolderId]);
 
   useEffect(() => {
@@ -288,7 +230,6 @@ export function PersonalFilesPage() {
     } finally {
       if (mountedRef.current) {
         setImporting(false);
-        setDragActive(false);
       }
     }
   }, [importing, load]);
@@ -305,27 +246,11 @@ export function PersonalFilesPage() {
     await importPaths(Array.isArray(selected) ? selected : [selected]);
   };
 
-  useEffect(() => {
-    let disposed = false;
-    let stop: (() => void) | undefined;
-    void subscribeFileDrop({
-      onActiveChange: (active) => {
-        if (!disposed && !importing) setDragActive(active);
-      },
-      onDrop: (paths) => {
-        if (!disposed) void importPaths(paths);
-      },
-    }).then((unlisten) => {
-      if (disposed) unlisten();
-      else stop = unlisten;
-    }).catch((cause) => {
-      if (!disposed) setError(`文件拖拽监听初始化失败：${cause instanceof Error ? cause.message : String(cause)}`);
-    });
-    return () => {
-      disposed = true;
-      stop?.();
-    };
-  }, [importPaths, importing]);
+  const [dragActive] = useFileDropZone({
+    canActivate: !importing,
+    onDrop: (paths) => { void importPaths(paths); },
+    onError: setError,
+  });
 
   const createFolder = async () => {
     if (!folderName.trim()) return;
@@ -661,21 +586,14 @@ export function PersonalFilesPage() {
       <TransientNotice message={notice} onClose={() => setNotice("")} tone="success" />
       {error ? <ErrorNotice message={error} onRetry={() => void load()} /> : null}
       <section className={`personal-files-workspace${dragActive ? " is-dragging" : ""}`}>
-        {dragActive ? (
-          <div className="personal-files-drop-overlay" aria-hidden="true">
-            <UploadCloud size={40} />
-            <strong>松开导入文件</strong>
-          </div>
-        ) : null}
-        <div className="file-folder-breadcrumb personal-files-breadcrumb">
-          <button className={!crumbs.length ? "active" : ""} onClick={() => setCrumbs([])}><Folder size={15} />个人文件</button>
-          {crumbs.map((crumb, index) => (
-            <span key={crumb.id}>
-              <ChevronRight size={14} />
-              <button className={index === crumbs.length - 1 ? "active" : ""} onClick={() => setCrumbs((items) => items.slice(0, index + 1))}>{crumb.name}</button>
-            </span>
-          ))}
-        </div>
+        <FileDropOverlay active={dragActive} className="personal-files-drop-overlay" title="松开导入文件" iconSize={40} />
+        <FileBreadcrumbs
+          className="personal-files-breadcrumb"
+          rootLabel="个人文件"
+          crumbs={crumbs}
+          onSelectRoot={() => setCrumbs([])}
+          onSelectCrumb={(_crumb, index) => setCrumbs((items) => items.slice(0, index + 1))}
+        />
         <div className="personal-files-scroll" onContextMenu={openBackgroundMenu}>
           {loading ? <div className="pane-loading"><LoaderCircle className="spin" size={22} />正在加载个人文件…</div> : null}
           {!loading && folders.length ? (
@@ -769,12 +687,14 @@ export function PersonalFilesPage() {
       <Modal open={Boolean(moveTarget)} title={moveTarget ? `移动“${moveTarget.name}”` : "移动"} onClose={() => setMoveTarget(null)} footer={<button className="button" onClick={() => void saveMove()}>移动</button>}>
         <label className="field"><span>目标文件夹</span><select value={moveFolderId} onChange={(event) => setMoveFolderId(event.target.value)}><option value="">个人文件根目录</option>{moveFolderOptions.map((folder) => <option key={folder.id} value={folder.id}>{labels.get(folder.id) ?? folder.name}</option>)}</select></label>
       </Modal>
-      <Modal open={Boolean(historyFile)} title={historyFile ? `${historyFile.displayName} · 历史版本` : "历史版本"} onClose={() => { if (!historyBusy) setHistoryFile(null); }}>
-        <p className="version-retention-note">仅保留最近 3 个版本。</p>
-        {historyBusy && !versions.length ? <div className="pane-loading"><LoaderCircle className="spin" size={20} />正在读取历史版本…</div> : null}
-        {!historyBusy && !versions.length ? <EmptyState title="暂无历史版本" /> : null}
-        {versions.length ? <div className="version-list">{versions.map((version) => <article key={version.id}><div><strong>版本 {version.versionNo}</strong><span>{formatBeijingDateTime(version.createdAt)} · {formatBytes(version.sizeBytes)}</span><code>{version.hash.slice(0, 18)}…</code></div><button className="button button--secondary" disabled={historyBusy} onClick={() => void restoreVersion(version)}>恢复此版本</button></article>)}</div> : null}
-      </Modal>
+      <FileVersionHistoryModal
+        open={Boolean(historyFile)}
+        fileName={historyFile?.displayName ?? null}
+        versions={versions}
+        busy={historyBusy}
+        onRestore={(version) => void restoreVersion(version)}
+        onClose={() => setHistoryFile(null)}
+      />
     </div>
   );
 }

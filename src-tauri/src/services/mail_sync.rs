@@ -166,22 +166,12 @@ WHERE id=?1 AND enabled=1
 }
 
 fn account_secret(account: &AccountRuntime) -> Result<String, String> {
-    let stored_secret = credential_store::read(&account.credential_target)?
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| "Windows 凭据管理器中没有该邮箱的凭据，请重新编辑账号".to_string())?;
     if account.auth_type == "oauth2" {
-        let (access_token, refreshed) = oauth::access_token(&stored_secret)?;
-        if let Some(refreshed_json) = refreshed {
-            credential_store::write(
-                &account.credential_target,
-                &account.username,
-                &refreshed_json,
-            )?;
-        }
-        Ok(access_token)
-    } else {
-        Ok(stored_secret)
+        return oauth::access_token_for_credential(&account.credential_target, &account.username);
     }
+    credential_store::read(&account.credential_target)?
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "Windows 凭据管理器中没有该邮箱的凭据，请重新编辑账号".to_string())
 }
 
 fn folder_cursors(pool: &DbPool, account_id: &str) -> Result<Vec<imap_sync::FolderCursor>, String> {
@@ -252,11 +242,11 @@ fn upsert_folder(
     account_id: &str,
     folder: &imap_sync::ImapSyncFolder,
 ) -> Result<FolderUpsertResult, String> {
-    let existing: Option<(String, Option<i64>)> = transaction
+    let existing: Option<(String, Option<i64>, i64, i64, i64)> = transaction
         .query_row(
-            "SELECT id,uid_validity FROM mail_folders WHERE account_id=?1 AND remote_name=?2",
+            "SELECT id,uid_validity,last_uid,message_count,unread_count FROM mail_folders WHERE account_id=?1 AND remote_name=?2",
             params![account_id, folder.remote_name],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )
         .optional()
         .map_err(|error| error.to_string())?;
@@ -265,11 +255,14 @@ fn upsert_folder(
         .map(|item| item.0.clone())
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     let mut invalidated_paths = Vec::new();
-    if let Some((_, old_validity)) = existing {
-        if old_validity.is_some()
+    let mut validity_changed = false;
+    if let Some((_, old_validity, _, _, _)) = &existing {
+        if folder.synced
+            && old_validity.is_some()
             && folder.uid_validity.is_some()
-            && old_validity != folder.uid_validity
+            && *old_validity != folder.uid_validity
         {
+            validity_changed = true;
             let mut raw_statement = transaction
                 .prepare(
                     "SELECT raw_source_path FROM mail_messages WHERE folder_id=?1 AND raw_source_path IS NOT NULL",
@@ -306,7 +299,28 @@ fn upsert_folder(
                 .map_err(|error| error.to_string())?;
         }
     }
-    let last_uid = folder.all_uids.iter().copied().max().unwrap_or(0);
+    let old_last_uid = if validity_changed {
+        0
+    } else {
+        existing.as_ref().map(|item| item.2).unwrap_or(0)
+    };
+    let (uid_validity, last_uid, message_count, unread_count) = if folder.synced {
+        let max_fetched = folder.messages.iter().map(|item| item.uid).max();
+        let next_last_uid = match max_fetched {
+            Some(fetched) => old_last_uid.max(fetched),
+            None => old_last_uid,
+        };
+        (
+            folder.uid_validity,
+            next_last_uid,
+            folder.message_count,
+            folder.unread_count,
+        )
+    } else if let Some((_, old_validity, old_last, old_msg_count, old_unread)) = existing {
+        (old_validity, old_last, old_msg_count, old_unread)
+    } else {
+        (folder.uid_validity, 0, 0, 0)
+    };
     transaction
         .execute(
             r#"
@@ -334,10 +348,10 @@ ON CONFLICT(account_id,remote_name) DO UPDATE SET
                 folder.delimiter,
                 folder.special_use,
                 if folder.selectable { 1_i64 } else { 0_i64 },
-                folder.uid_validity,
+                uid_validity,
                 last_uid,
-                folder.message_count,
-                folder.unread_count,
+                message_count,
+                unread_count,
             ],
         )
         .map_err(|error| error.to_string())?;
@@ -959,7 +973,9 @@ where
                     updated += 1;
                 }
             }
-            mark_remote_deletions(&transaction, &folder_id, &folder.all_uids)?;
+            if folder.synced {
+                mark_remote_deletions(&transaction, &folder_id, &folder.all_uids)?;
+            }
         }
         transaction
             .execute(

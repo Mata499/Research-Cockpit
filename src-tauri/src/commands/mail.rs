@@ -941,8 +941,6 @@ pub fn mail_account_delete(state: State<'_, AppState>, id: String) -> Result<(),
         drop(statement);
         values
     };
-    let previous_secret = credential_store::read(&target)?;
-    credential_store::delete(&target)?;
     transaction
         .execute(
             "DELETE FROM app_settings WHERE key=?1",
@@ -972,21 +970,22 @@ pub fn mail_account_delete(state: State<'_, AppState>, id: String) -> Result<(),
                 .map_err(|error| error.to_string())?;
         }
     }
-    let result = transaction
+    let changed = transaction
         .execute("DELETE FROM mail_accounts WHERE id=?1", params![&id])
-        .map_err(|error| error.to_string())
-        .and_then(|changed| {
-            if changed == 1 {
-                transaction.commit().map_err(|error| error.to_string())
-            } else {
-                Err("邮箱账号不存在".into())
-            }
-        });
-    if let Err(error) = result {
-        if let Some(secret) = previous_secret {
-            let _ = credential_store::write(&target, &username, &secret);
-        }
-        return Err(error);
+        .map_err(|error| error.to_string())?;
+    if changed != 1 {
+        return Err("邮箱账号不存在".into());
+    }
+    transaction.commit().map_err(|error| error.to_string())?;
+    drop(connection);
+    if let Err(error) = credential_store::delete(&target) {
+        diagnostics::record_log(
+            &pool,
+            "warn",
+            "mail",
+            "删除邮箱账号凭据失败",
+            serde_json::json!({"accountId": &id, "username": &username, "error": error}),
+        );
     }
     // Orphaned mail directories must not be swallowed silently; ignore
     // NotFound (nothing synced yet) but log real cleanup failures.
@@ -1190,8 +1189,8 @@ fn push_like_clause(
     terms: &[String],
 ) {
     for term in terms {
-        clauses.push(format!("{expression} LIKE '%'||?||'%'"));
-        values.push(Value::Text(term.clone()));
+        clauses.push(format!("{expression} LIKE '%'||?||'%' ESCAPE '\\'"));
+        values.push(Value::Text(crate::db::escape_like(term)));
     }
 }
 
@@ -1206,23 +1205,24 @@ fn push_text_search_clause(clauses: &mut Vec<String>, values: &mut Vec<Value>, t
     } else {
         clauses.push(
             r#"(
-  m.subject LIKE '%'||?||'%'
-  OR m.sender_name LIKE '%'||?||'%'
-  OR m.sender_email LIKE '%'||?||'%'
-  OR m.recipients_json LIKE '%'||?||'%'
-  OR m.cc_json LIKE '%'||?||'%'
-  OR m.preview LIKE '%'||?||'%'
-  OR m.text_body LIKE '%'||?||'%'
+  m.subject LIKE '%'||?||'%' ESCAPE '\'
+  OR m.sender_name LIKE '%'||?||'%' ESCAPE '\'
+  OR m.sender_email LIKE '%'||?||'%' ESCAPE '\'
+  OR m.recipients_json LIKE '%'||?||'%' ESCAPE '\'
+  OR m.cc_json LIKE '%'||?||'%' ESCAPE '\'
+  OR m.preview LIKE '%'||?||'%' ESCAPE '\'
+  OR m.text_body LIKE '%'||?||'%' ESCAPE '\'
   OR EXISTS(
     SELECT 1 FROM mail_message_attachments short_attachment
     WHERE short_attachment.message_id=m.id
-      AND short_attachment.display_name LIKE '%'||?||'%'
+      AND short_attachment.display_name LIKE '%'||?||'%' ESCAPE '\'
   )
 )"#
             .to_string(),
         );
+        let escaped = crate::db::escape_like(term);
         for _ in 0..8 {
-            values.push(Value::Text(term.to_string()));
+            values.push(Value::Text(escaped.clone()));
         }
     }
 }
@@ -1392,72 +1392,6 @@ fn mail_message_filter(
     }
 
     (format!("WHERE {}", clauses.join("\n  AND ")), values)
-}
-
-#[tauri::command]
-pub fn mail_messages_list(
-    state: State<'_, AppState>,
-    args: MailMessageListArgs,
-) -> Result<CursorPage<MailMessage>, String> {
-    let account_id = args.account_id.unwrap_or_default();
-    let folder_id = args.folder_id.unwrap_or_default();
-    let folder_special_use = args
-        .folder_special_use
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    let query = args.query.unwrap_or_default().trim().to_string();
-    let unread_only = args.unread_only.unwrap_or(false);
-    let starred_only = args.starred_only.unwrap_or(false);
-    let offset = args.offset.unwrap_or(0).max(0);
-    let limit = args.limit.unwrap_or(60).clamp(1, 200);
-    let pool = state.pool();
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    let (where_sql, filter_params) = mail_message_filter(
-        &account_id,
-        &folder_id,
-        &folder_special_use,
-        &query,
-        unread_only,
-        starred_only,
-    );
-    let total = connection
-        .query_row(
-            &format!("SELECT COUNT(*) FROM mail_messages m {where_sql}"),
-            params_from_iter(filter_params.iter()),
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    let sql = format!(
-        r#"
-SELECT m.id,m.account_id,a.display_name,m.folder_id,f.display_name,f.special_use,m.remote_uid,
-       m.subject,m.sender_name,m.sender_email,m.received_at,m.is_read,m.is_starred,
-       m.has_attachments,m.preview
-FROM mail_messages m
-JOIN mail_accounts a ON a.id=m.account_id
-JOIN mail_folders f ON f.id=m.folder_id
-{where_sql}
-ORDER BY {MAIL_RECEIVED_SORT_SQL} DESC,m.remote_uid DESC,m.id DESC
-LIMIT ? OFFSET ?
-"#
-    );
-    let mut list_params = filter_params;
-    list_params.push(Value::Integer(limit));
-    list_params.push(Value::Integer(offset));
-    let mut statement = connection
-        .prepare(&sql)
-        .map_err(|error| error.to_string())?;
-    let items = statement
-        .query_map(params_from_iter(list_params.iter()), map_message)
-        .map_err(|error| error.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?;
-    Ok(CursorPage {
-        items,
-        total,
-        offset,
-        limit,
-    })
 }
 
 #[tauri::command]
@@ -1684,16 +1618,6 @@ WHERE m.id=?1 AND m.remote_deleted=0
         html_body,
         attachments,
     })
-}
-
-#[tauri::command]
-pub fn mail_message_get(
-    state: State<'_, AppState>,
-    id: String,
-) -> Result<MailMessageDetail, String> {
-    let pool = state.pool();
-    let connection = pool.get().map_err(|error| error.to_string())?;
-    load_mail_message_detail(&connection, &id)
 }
 
 #[tauri::command]
@@ -2388,17 +2312,24 @@ pub async fn mail_attachment_save_to_personal_files(
             extracted_path.into(),
         )?;
 
-        let connection = pool.get().map_err(|error| error.to_string())?;
-        let updated = connection
-            .execute(
-                "UPDATE mail_message_attachments
-                 SET personal_file_id=?2,updated_at=datetime('now')
-                 WHERE id=?1 AND personal_file_id IS NULL",
-                params![&id, &imported.id],
-            )
-            .map_err(|error| format!("保存邮件附件与个人文件关联失败：{error}"))?;
-        if updated != 1 {
-            return Err("邮件附件状态已发生变化，请重新打开邮件后再试".into());
+        let link_result = (|| -> Result<(), String> {
+            let connection = pool.get().map_err(|error| error.to_string())?;
+            let updated = connection
+                .execute(
+                    "UPDATE mail_message_attachments
+                     SET personal_file_id=?2,updated_at=datetime('now')
+                     WHERE id=?1 AND personal_file_id IS NULL",
+                    params![&id, &imported.id],
+                )
+                .map_err(|error| format!("保存邮件附件与个人文件关联失败：{error}"))?;
+            if updated != 1 {
+                return Err("邮件附件状态已发生变化，请重新打开邮件后再试".into());
+            }
+            Ok(())
+        })();
+        if let Err(error) = link_result {
+            let _ = crate::services::trash::delete_personal_file(&root, &pool, &imported.id);
+            return Err(error);
         }
 
         Ok(MailAttachmentPersonalFileSaveResult {
@@ -2438,13 +2369,19 @@ pub async fn mail_attachment_open(
             ));
         }
     }
-    open::that(path).map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        open::that(path).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 pub async fn mail_attachment_reveal(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let path = mail_attachment_download(state, id).await?;
-    files::reveal_existing_path(Path::new(&path))
+    tauri::async_runtime::spawn_blocking(move || files::reveal_existing_path(Path::new(&path)))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]

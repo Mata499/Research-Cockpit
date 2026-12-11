@@ -1,3 +1,8 @@
+const CHUNK_HEADER_PREFIX: &str = "__GRC_CHUNKED_V1__:";
+const CHUNK_BYTES: usize = 1800;
+const MAX_CHUNKS: usize = 16;
+const MAX_TOTAL_SECRET_BYTES: usize = CHUNK_BYTES * MAX_CHUNKS;
+
 #[cfg(target_os = "windows")]
 mod platform {
     use std::{ffi::c_void, ptr, slice};
@@ -5,7 +10,7 @@ mod platform {
     const CRED_TYPE_GENERIC: u32 = 1;
     const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
     const ERROR_NOT_FOUND: i32 = 1168;
-    const MAX_SECRET_BYTES: usize = 2048;
+    const MAX_RAW_BLOB_BYTES: usize = 2048;
 
     #[repr(C)]
     struct FileTime {
@@ -50,14 +55,14 @@ mod platform {
         format!("{action}失败：{}", std::io::Error::last_os_error())
     }
 
-    pub fn write(target: &str, username: &str, secret: &str) -> Result<(), String> {
+    pub fn write_raw(target: &str, username: &str, bytes: &[u8]) -> Result<(), String> {
         let mut target_name = wide(target);
         let mut user_name = wide(username);
-        let mut blob = secret.as_bytes().to_vec();
+        let mut blob = bytes.to_vec();
         if blob.is_empty() {
             return Err("凭据内容不能为空".into());
         }
-        if blob.len() > MAX_SECRET_BYTES {
+        if blob.len() > MAX_RAW_BLOB_BYTES {
             return Err("凭据内容过长".into());
         }
         let credential = CredentialW {
@@ -85,7 +90,7 @@ mod platform {
         }
     }
 
-    pub fn read(target: &str) -> Result<Option<String>, String> {
+    pub fn read_raw(target: &str) -> Result<Option<Vec<u8>>, String> {
         let target_name = wide(target);
         let mut credential: *mut CredentialW = ptr::null_mut();
         let success =
@@ -112,12 +117,10 @@ mod platform {
             CredFree(credential.cast::<c_void>());
             bytes
         };
-        String::from_utf8(result)
-            .map(Some)
-            .map_err(|_| "Windows 凭据内容不是有效的 UTF-8".into())
+        Ok(Some(result))
     }
 
-    pub fn delete(target: &str) -> Result<(), String> {
+    pub fn delete_raw(target: &str) -> Result<(), String> {
         let target_name = wide(target);
         let success = unsafe { CredDeleteW(target_name.as_ptr(), CRED_TYPE_GENERIC, 0) };
         if success != 0 {
@@ -134,17 +137,28 @@ mod platform {
 
 #[cfg(not(target_os = "windows"))]
 mod platform {
-    pub fn write(_target: &str, _username: &str, _secret: &str) -> Result<(), String> {
+    pub fn write_raw(_target: &str, _username: &str, _bytes: &[u8]) -> Result<(), String> {
         Err("安全凭据存储目前仅支持 Windows".into())
     }
 
-    pub fn read(_target: &str) -> Result<Option<String>, String> {
+    pub fn read_raw(_target: &str) -> Result<Option<Vec<u8>>, String> {
         Err("安全凭据存储目前仅支持 Windows".into())
     }
 
-    pub fn delete(_target: &str) -> Result<(), String> {
+    pub fn delete_raw(_target: &str) -> Result<(), String> {
         Err("安全凭据存储目前仅支持 Windows".into())
     }
+}
+
+fn chunk_target(target: &str, index: usize) -> String {
+    format!("{target}#part{index}")
+}
+
+fn parse_chunk_count(raw: &[u8]) -> Option<usize> {
+    let text = std::str::from_utf8(raw).ok()?;
+    let rest = text.strip_prefix(CHUNK_HEADER_PREFIX)?;
+    let count = rest.parse::<usize>().ok()?;
+    (1..=MAX_CHUNKS).contains(&count).then_some(count)
 }
 
 pub fn credential_target(account_id: &str) -> String {
@@ -152,15 +166,74 @@ pub fn credential_target(account_id: &str) -> String {
 }
 
 pub fn write(target: &str, username: &str, secret: &str) -> Result<(), String> {
-    platform::write(target, username, secret)
+    let bytes = secret.as_bytes();
+    if bytes.is_empty() {
+        return Err("凭据内容不能为空".into());
+    }
+    if bytes.len() > MAX_TOTAL_SECRET_BYTES {
+        return Err("凭据内容过长".into());
+    }
+    let previous_chunks = platform::read_raw(target)
+        .ok()
+        .flatten()
+        .and_then(|raw| parse_chunk_count(&raw))
+        .unwrap_or(0);
+
+    // Single-blob write stays fully compatible with existing credentials.
+    if bytes.len() <= CHUNK_BYTES && !secret.starts_with(CHUNK_HEADER_PREFIX) {
+        platform::write_raw(target, username, bytes)?;
+        for index in 0..previous_chunks {
+            let _ = platform::delete_raw(&chunk_target(target, index));
+        }
+        return Ok(());
+    }
+
+    // Outlook/Microsoft OAuth2 JWT + refresh token JSON frequently exceeds the
+    // 2048-byte Windows Credential Manager blob cap; split transparently across
+    // numbered chunk entries and commit the manifest header last.
+    let chunks: Vec<&[u8]> = bytes.chunks(CHUNK_BYTES).collect();
+    for (index, chunk) in chunks.iter().enumerate() {
+        platform::write_raw(&chunk_target(target, index), username, chunk)?;
+    }
+    let header = format!("{CHUNK_HEADER_PREFIX}{}", chunks.len());
+    platform::write_raw(target, username, header.as_bytes())?;
+    for index in chunks.len()..previous_chunks {
+        let _ = platform::delete_raw(&chunk_target(target, index));
+    }
+    Ok(())
 }
 
 pub fn read(target: &str) -> Result<Option<String>, String> {
-    platform::read(target)
+    let Some(raw) = platform::read_raw(target)? else {
+        return Ok(None);
+    };
+    if let Some(count) = parse_chunk_count(&raw) {
+        let mut combined = Vec::with_capacity(count * CHUNK_BYTES);
+        for index in 0..count {
+            let part = platform::read_raw(&chunk_target(target, index))?
+                .ok_or_else(|| "Windows 凭据分片不完整，请重新授权或保存凭据".to_string())?;
+            combined.extend_from_slice(&part);
+        }
+        return String::from_utf8(combined)
+            .map(Some)
+            .map_err(|_| "Windows 凭据内容不是有效的 UTF-8".into());
+    }
+    String::from_utf8(raw)
+        .map(Some)
+        .map_err(|_| "Windows 凭据内容不是有效的 UTF-8".into())
 }
 
 pub fn delete(target: &str) -> Result<(), String> {
-    platform::delete(target)
+    let chunk_count = platform::read_raw(target)
+        .ok()
+        .flatten()
+        .and_then(|raw| parse_chunk_count(&raw))
+        .unwrap_or(0);
+    platform::delete_raw(target)?;
+    for index in 0..chunk_count {
+        let _ = platform::delete_raw(&chunk_target(target, index));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -173,5 +246,13 @@ mod tests {
             credential_target("account-123"),
             "GResearchCockpit/mail/account-123"
         );
+    }
+
+    #[test]
+    fn parses_valid_chunk_headers_only() {
+        assert_eq!(parse_chunk_count(b"__GRC_CHUNKED_V1__:3"), Some(3));
+        assert_eq!(parse_chunk_count(b"__GRC_CHUNKED_V1__:0"), None);
+        assert_eq!(parse_chunk_count(b"__GRC_CHUNKED_V1__:99"), None);
+        assert_eq!(parse_chunk_count(b"plain-password"), None);
     }
 }

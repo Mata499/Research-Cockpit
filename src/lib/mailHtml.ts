@@ -27,7 +27,6 @@ export function mailHtmlDocument(
   html: string,
   theme: "light" | "dark",
   allowRemoteImages: boolean,
-  resizeToken?: string,
 ) {
   const parser = new DOMParser();
   const parsed = parser.parseFromString(html, "text/html");
@@ -77,10 +76,5 @@ export function mailHtmlDocument(
     ? { text: "#ebefec", link: "#98b4c2", muted: "#9da8a3", border: "#3a413e" }
     : { text: "#2d312f", link: "#4e7086", muted: "#6f7773", border: "#d9dfdc" };
   const imageSources = allowRemoteImages ? "data: https: http:" : "data:";
-  const safeResizeToken = resizeToken?.replace(/[^A-Za-z0-9_-]/g, "") ?? "";
-  const resizeCsp = safeResizeToken ? `; script-src 'nonce-${safeResizeToken}'` : "";
-  const resizeScript = safeResizeToken
-    ? `<script nonce="${safeResizeToken}">(()=>{const token=${JSON.stringify(safeResizeToken)};let frame=0;const report=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>{const body=document.body;if(!body)return;const rect=body.getBoundingClientRect();const overflow=body.scrollHeight>window.innerHeight+1?body.scrollHeight:0;const height=Math.max(Math.ceil(rect.height),body.offsetHeight,overflow);parent.postMessage({type:"grc-mail-frame-height",token,height},"*")})};new ResizeObserver(report).observe(document.documentElement);new MutationObserver(report).observe(document.body,{subtree:true,childList:true,attributes:true});window.addEventListener("load",report);if(document.fonts&&document.fonts.ready)document.fonts.ready.then(report);document.querySelectorAll("img").forEach((image)=>{image.addEventListener("load",report);image.addEventListener("error",report)});report()})();</script>`
-    : "";
-  return `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><meta name="color-scheme" content="${theme}"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${imageSources}; style-src 'unsafe-inline'; font-src data:; connect-src 'none'; frame-src 'none'${resizeCsp}"><style>html,body{background:transparent;overflow:hidden}body{font:14px/1.7 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:0;padding:14px 4px 8px;color:${palette.text};overflow-wrap:anywhere}img{max-width:100%;height:auto}table{max-width:100%}a{color:${palette.link}}.mail-remote-image-blocked{display:inline-block;padding:3px 7px;border:1px solid ${palette.border};border-radius:5px;color:${palette.muted};font-size:12px}.mail-image-blocked{color:${palette.muted};font-size:12px}.grc-quoted-history{margin:14px 0 0;border-top:1px solid ${palette.border};padding-top:8px}.grc-quoted-history>summary{cursor:pointer;color:${palette.muted};font-size:12px;user-select:none}.grc-quoted-history>summary:hover{color:${palette.link}}</style></head><body>${parsed.body.innerHTML}${resizeScript}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><meta name="color-scheme" content="${theme}"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${imageSources}; style-src 'unsafe-inline'; font-src data:; connect-src 'none'; frame-src 'none'"><style>html,body{background:transparent;overflow:hidden}body{font:14px/1.7 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:0;padding:14px 4px 8px;color:${palette.text};overflow-wrap:anywhere}img{max-width:100%;height:auto}table{max-width:100%}a{color:${palette.link}}.mail-remote-image-blocked{display:inline-block;padding:3px 7px;border:1px solid ${palette.border};border-radius:5px;color:${palette.muted};font-size:12px}.mail-image-blocked{color:${palette.muted};font-size:12px}.grc-quoted-history{margin:14px 0 0;border-top:1px solid ${palette.border};padding-top:8px}.grc-quoted-history>summary{cursor:pointer;color:${palette.muted};font-size:12px;user-select:none}.grc-quoted-history>summary:hover{color:${palette.link}}</style></head><body>${parsed.body.innerHTML}</body></html>`;
 }

@@ -73,12 +73,21 @@ export function MailComposeModal({ open: modalOpen, draft, accounts, onDraftChan
   const saveTimer = useRef<number | null>(null);
   const saveInFlight = useRef<Promise<MailComposeDraft | null> | null>(null);
   const savedSnapshotRef = useRef("");
+  const attachmentBusyRef = useRef(false);
+  const suggestionsRequestRef = useRef(0);
   const mounted = useRef(true);
 
-  useEffect(() => () => {
-    mounted.current = false;
-    if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
+    };
   }, []);
+
+  useEffect(() => {
+    attachmentBusyRef.current = attachmentBusy;
+  }, [attachmentBusy]);
 
   const snapshot = useMemo(() => JSON.stringify({ accountId, toText, ccText, bccText, subject, bodyText, bodyHtml }), [accountId, bccText, bodyHtml, bodyText, ccText, subject, toText]);
 
@@ -107,16 +116,32 @@ export function MailComposeModal({ open: modalOpen, draft, accounts, onDraftChan
   }, [draft?.id]);
 
   useEffect(() => {
-    if (!modalOpen || !recipientTarget) { setRecipientSuggestions([]); return; }
+    if (!modalOpen || !recipientTarget) {
+      suggestionsRequestRef.current += 1;
+      setRecipientSuggestions([]);
+      return;
+    }
     const value = recipientTarget === "to" ? toText : recipientTarget === "cc" ? ccText : bccText;
     const token = activeRecipientToken(value);
-    if (!token) { setRecipientSuggestions([]); return; }
+    if (!token) {
+      suggestionsRequestRef.current += 1;
+      setRecipientSuggestions([]);
+      return;
+    }
+    const requestId = ++suggestionsRequestRef.current;
     const timer = window.setTimeout(() => {
       void command<MailContactSuggestion[]>("mail_contact_suggestions", { query: token, limit: 6 })
-        .then(setRecipientSuggestions)
-        .catch(() => setRecipientSuggestions([]));
+        .then((items) => {
+          if (requestId === suggestionsRequestRef.current) setRecipientSuggestions(items);
+        })
+        .catch(() => {
+          if (requestId === suggestionsRequestRef.current) setRecipientSuggestions([]);
+        });
     }, 140);
-    return () => window.clearTimeout(timer);
+    return () => {
+      suggestionsRequestRef.current += 1;
+      window.clearTimeout(timer);
+    };
   }, [bccText, ccText, modalOpen, recipientTarget, toText]);
 
   const chooseRecipient = (email: string) => {
@@ -199,17 +224,25 @@ export function MailComposeModal({ open: modalOpen, draft, accounts, onDraftChan
   };
 
   const addAttachmentPaths = async (paths: string[]) => {
-    if (!draft || attachmentBusy || sending || !paths.length) return;
+    if (!draft || attachmentBusyRef.current || sending || !paths.length) return;
+    attachmentBusyRef.current = true;
     setAttachmentBusy(true); setError("");
     try {
       const next = await command<MailComposeDraft>("mail_compose_attachment_add", { draftId: draft.id, paths });
-      onDraftChange(next);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setAttachmentBusy(false); }
+      if (mounted.current) onDraftChange(next);
+    } catch (cause) {
+      if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      attachmentBusyRef.current = false;
+      if (mounted.current) setAttachmentBusy(false);
+    }
   };
 
+  const addAttachmentPathsRef = useRef(addAttachmentPaths);
+  addAttachmentPathsRef.current = addAttachmentPaths;
+
   const addAttachments = async () => {
-    if (!draft || attachmentBusy) return;
+    if (!draft || attachmentBusyRef.current) return;
     const selected = await open({ multiple: true, directory: false, title: "添加邮件附件" });
     const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
     await addAttachmentPaths(paths);
@@ -221,14 +254,17 @@ export function MailComposeModal({ open: modalOpen, draft, accounts, onDraftChan
     let unsubscribe: (() => void) | null = null;
     void subscribeFileDrop({
       onActiveChange: (active) => { if (!disposed) setDragActive(active); },
-      onDrop: (paths) => { if (!disposed) void addAttachmentPaths(paths); },
-    }).then((value) => { unsubscribe = value; }).catch(() => undefined);
+      onDrop: (paths) => { if (!disposed) void addAttachmentPathsRef.current(paths); },
+    }).then((value) => {
+      if (disposed) value();
+      else unsubscribe = value;
+    }).catch(() => undefined);
     return () => {
       disposed = true;
       setDragActive(false);
       unsubscribe?.();
     };
-  }, [attachmentBusy, draft?.id, modalOpen, sending]);
+  }, [draft?.id, modalOpen, sending]);
 
   const removeAttachment = async (id: string) => {
     if (!draft || attachmentBusy) return;

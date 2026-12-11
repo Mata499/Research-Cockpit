@@ -3,10 +3,9 @@ use crate::{
         MailComposeAttachment, MailComposeCreateInput, MailComposeDraft, MailComposeSaveInput,
         MailComposeSignature, MailContactSuggestion, MailSendResult,
     },
-    services::{credential_store, oauth, smtp_send},
+    services::{credential_store, oauth, smtp_send, storage, timezone},
     state::AppState,
 };
-use chrono::Utc;
 use rusqlite::{params, OptionalExtension, Row};
 use std::{
     collections::{HashMap, HashSet},
@@ -844,7 +843,10 @@ pub fn mail_compose_attachment_add(
     let root = state.data_root();
     let pool = state.pool();
     let connection = pool.get().map_err(|error| error.to_string())?;
-    load_draft(&connection, &draft_id)?;
+    let draft = load_draft(&connection, &draft_id)?;
+    if matches!(draft.send_state.as_str(), "sending" | "sent") {
+        return Err("邮件正在发送或已发送，无法修改附件".into());
+    }
     let destination = root.join("mail").join("drafts").join(&draft_id);
     std::fs::create_dir_all(&destination).map_err(|error| error.to_string())?;
     let mut added = 0usize;
@@ -932,6 +934,17 @@ pub fn mail_compose_attachment_remove(
     let Some((draft_id, relative_path)) = row else {
         return Err("草稿附件不存在".into());
     };
+    let send_state: Option<String> = connection
+        .query_row(
+            "SELECT send_state FROM mail_compose_drafts WHERE id=?1",
+            params![&draft_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    if matches!(send_state.as_deref(), Some("sending" | "sent")) {
+        return Err("邮件正在发送或已发送，无法移除附件".into());
+    }
     connection
         .execute(
             "DELETE FROM mail_compose_attachments WHERE id=?1",
@@ -944,7 +957,7 @@ pub fn mail_compose_attachment_remove(
             params![draft_id],
         )
         .map_err(|error| error.to_string())?;
-    let path = root.join(relative_path);
+    let path = storage::resolve_relative(&root, &relative_path)?;
     if let Err(error) = std::fs::remove_file(path) {
         if error.kind() != std::io::ErrorKind::NotFound {
             return Err(error.to_string());
@@ -959,15 +972,19 @@ pub fn mail_compose_draft_delete(state: State<'_, AppState>, id: String) -> Resu
     let root = state.data_root();
     let pool = state.pool();
     let connection = pool.get().map_err(|error| error.to_string())?;
-    let exists: bool = connection
+    let send_state: Option<String> = connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM mail_compose_drafts WHERE id=?1)",
-            params![id],
+            "SELECT send_state FROM mail_compose_drafts WHERE id=?1",
+            params![&id],
             |row| row.get(0),
         )
+        .optional()
         .map_err(|error| error.to_string())?;
-    if !exists {
+    let Some(send_state) = send_state else {
         return Err("邮件草稿不存在".into());
+    };
+    if matches!(send_state.as_str(), "sending" | "sent") {
+        return Err("邮件正在发送或已发送，无法删除草稿".into());
     }
     connection
         .execute("DELETE FROM mail_compose_drafts WHERE id=?1", params![id])
@@ -1028,52 +1045,47 @@ pub async fn mail_compose_send(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<MailSendResult, String> {
-    let root = state.data_root();
-    let pool = state.pool();
-    let (draft, account, secret, sent_folder, in_reply_to, references, attachments) = {
-        let connection = pool.get().map_err(|error| error.to_string())?;
-        let draft = load_draft(&connection, &id)?;
-        let account = account_runtime(&connection, &draft.account_id)?;
-        if !account.enabled {
-            return Err("该发件邮箱已停用".into());
-        }
-        let (to, cc, bcc) = normalize_recipient_groups(&draft.to, &draft.cc, &draft.bcc)?;
-        if to.is_empty() && cc.is_empty() && bcc.is_empty() {
-            return Err("至少需要一个收件人".into());
-        }
-        let stored = credential_store::read(&account.credential_target)?
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "邮箱凭据不可用，请重新保存账号凭据".to_string())?;
-        let (secret, refreshed) = if account.auth_type == "oauth2" {
-            oauth::access_token(&stored)?
-        } else {
-            (stored, None)
-        };
-        if let Some(refreshed_json) = refreshed {
-            credential_store::write(
-                &account.credential_target,
-                &account.imap_username,
-                &refreshed_json,
-            )?;
-        }
-        let sent_folder = sent_folder(&connection, &account.id)?;
-        let (in_reply_to, references) =
-            source_reply_headers(&connection, draft.source_message_id.as_deref())?;
-        let attachments = draft
-            .attachments
-            .iter()
-            .map(|attachment| smtp_send::SmtpAttachment {
-                path: root
-                    .join(&attachment.relative_path)
-                    .to_string_lossy()
-                    .to_string(),
-                display_name: attachment.display_name.clone(),
-                mime_type: attachment.mime_type.clone(),
-            })
-            .collect::<Vec<_>>();
-        let claimed = connection
-            .execute(
-                r#"
+    let (root, pool) = state.workspace_snapshot();
+    let prep_root = root.clone();
+    let prep_pool = pool.clone();
+    let prep_id = id.clone();
+    let (draft, account, secret, sent_folder, in_reply_to, references, attachments) =
+        tauri::async_runtime::spawn_blocking(move || {
+            let connection = prep_pool.get().map_err(|error| error.to_string())?;
+            let draft = load_draft(&connection, &prep_id)?;
+            let account = account_runtime(&connection, &draft.account_id)?;
+            if !account.enabled {
+                return Err("该发件邮箱已停用".into());
+            }
+            let (to, cc, bcc) = normalize_recipient_groups(&draft.to, &draft.cc, &draft.bcc)?;
+            if to.is_empty() && cc.is_empty() && bcc.is_empty() {
+                return Err("至少需要一个收件人".into());
+            }
+            let secret = if account.auth_type == "oauth2" {
+                oauth::access_token_for_credential(
+                    &account.credential_target,
+                    &account.imap_username,
+                )?
+            } else {
+                credential_store::read(&account.credential_target)?
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| "邮箱凭据不可用，请重新保存账号凭据".to_string())?
+            };
+            let sent_folder = sent_folder(&connection, &account.id)?;
+            let (in_reply_to, references) =
+                source_reply_headers(&connection, draft.source_message_id.as_deref())?;
+            let mut attachments = Vec::with_capacity(draft.attachments.len());
+            for attachment in &draft.attachments {
+                let resolved = storage::resolve_relative(&prep_root, &attachment.relative_path)?;
+                attachments.push(smtp_send::SmtpAttachment {
+                    path: resolved.to_string_lossy().to_string(),
+                    display_name: attachment.display_name.clone(),
+                    mime_type: attachment.mime_type.clone(),
+                });
+            }
+            let claimed = connection
+                .execute(
+                    r#"
 UPDATE mail_compose_drafts SET
   send_state='sending',last_error='',updated_at=datetime('now')
 WHERE id=?1 AND (
@@ -1081,27 +1093,29 @@ WHERE id=?1 AND (
   (send_state='sending' AND updated_at < datetime('now','-5 minutes'))
 )
 "#,
-                params![&id],
-            )
-            .map_err(|error| error.to_string())?;
-        if claimed != 1 {
-            return Err("这封邮件正在发送或已经发送，请勿重复提交".into());
-        }
-        (
-            MailComposeDraft {
-                to,
-                cc,
-                bcc,
-                ..draft
-            },
-            account,
-            secret,
-            sent_folder,
-            in_reply_to,
-            references,
-            attachments,
-        )
-    };
+                    params![&prep_id],
+                )
+                .map_err(|error| error.to_string())?;
+            if claimed != 1 {
+                return Err("这封邮件正在发送或已经发送，请勿重复提交".into());
+            }
+            Ok::<_, String>((
+                MailComposeDraft {
+                    to,
+                    cc,
+                    bcc,
+                    ..draft
+                },
+                account,
+                secret,
+                sent_folder,
+                in_reply_to,
+                references,
+                attachments,
+            ))
+        })
+        .await
+        .map_err(|error| format!("准备发送邮件后台任务异常：{error}"))??;
 
     let domain = account
         .email
@@ -1181,7 +1195,7 @@ WHERE id=?1 AND (
                 account_id: account.id,
                 message_id,
                 sent_folder_appended: outcome.sent_folder_appended,
-                sent_at: Utc::now().to_rfc3339(),
+                sent_at: timezone::rfc3339(),
                 warning: warnings.join("；"),
             })
         }

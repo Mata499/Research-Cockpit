@@ -200,25 +200,13 @@ pub fn inspect_directory(
 }
 
 fn ensure_not_link_or_reparse(path: &Path, metadata: &fs::Metadata) -> Result<(), String> {
-    if metadata.file_type().is_symlink() || is_reparse_point(metadata) {
+    if crate::services::storage::is_link_like_metadata(metadata) {
         return Err(format!(
             "为保证导入安全，不支持符号链接或重解析点：{}",
             path.display()
         ));
     }
     Ok(())
-}
-
-#[cfg(target_os = "windows")]
-fn is_reparse_point(metadata: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(not(target_os = "windows"))]
-fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
-    false
 }
 
 #[cfg(test)]

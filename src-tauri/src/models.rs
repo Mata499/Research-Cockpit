@@ -542,49 +542,6 @@ pub struct PersonalFilesImportResult {
     pub failures: Vec<FileImportFailure>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct LiteratureAuthor {
-    pub name: String,
-    pub email: String,
-    pub affiliation: String,
-    pub is_corresponding: bool,
-    pub marker: String,
-    pub confidence: f64,
-    pub source: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiteratureItem {
-    pub id: String,
-    pub title: String,
-    pub first_author: String,
-    pub authors: Vec<String>,
-    pub author_details: Vec<LiteratureAuthor>,
-    pub year: Option<i64>,
-    pub journal: String,
-    pub doi: String,
-    pub abstract_text: String,
-    pub keywords: Vec<String>,
-    pub document_type: String,
-    pub recognition_confidence: f64,
-    pub recognition_warnings: Vec<String>,
-    pub recognition_metadata: String,
-    pub reading_status: String,
-    pub tags: Vec<String>,
-    pub project_count: i64,
-    pub file_path: Option<String>,
-    pub note: String,
-    pub imported_at: String,
-    pub updated_at: String,
-    pub folder_id: Option<String>,
-    pub folder_name: Option<String>,
-    pub last_read_page: i64,
-    pub total_pages: i64,
-    pub reading_progress: f64,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectLiteratureFile {
@@ -620,87 +577,6 @@ pub struct LiteratureFolderOverview {
     pub uncategorized_count: i64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiteratureFolderCreateInput {
-    pub name: String,
-    pub parent_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiteratureFolderUpdateInput {
-    pub id: String,
-    pub name: String,
-    pub parent_id: Option<String>,
-    pub position: Option<i64>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiteratureFolderDeleteInput {
-    pub id: String,
-    pub strategy: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiteratureMoveInput {
-    pub id: String,
-    pub folder_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiteratureListArgs {
-    pub offset: Option<i64>,
-    pub limit: Option<i64>,
-    pub query: Option<String>,
-    pub reading_status: Option<String>,
-    pub year: Option<i64>,
-    pub tag: Option<String>,
-    pub project_id: Option<String>,
-    pub sort: Option<String>,
-    pub folder_mode: Option<String>,
-    pub folder_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DetectedTextField {
-    pub value: String,
-    pub confidence: f64,
-    pub source: String,
-    pub warning: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DetectedListField {
-    pub value: Vec<String>,
-    pub confidence: f64,
-    pub source: String,
-    pub warning: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DetectedAuthorField {
-    pub value: Vec<LiteratureAuthor>,
-    pub confidence: f64,
-    pub source: String,
-    pub warning: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DetectedYearField {
-    pub value: Option<i64>,
-    pub confidence: f64,
-    pub source: String,
-    pub warning: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfToolStatus {
@@ -709,81 +585,6 @@ pub struct PdfToolStatus {
     pub tesseract_available: bool,
     pub chinese_ocr_available: bool,
     pub ocr_ready: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiteratureDetection {
-    pub source_path: String,
-    pub file_name: String,
-    pub page_count: i64,
-    pub scan_likely: bool,
-    pub overall_confidence: f64,
-    pub title: DetectedTextField,
-    pub authors: DetectedListField,
-    pub author_details: DetectedAuthorField,
-    pub year: DetectedYearField,
-    pub journal: DetectedTextField,
-    pub doi: DetectedTextField,
-    pub abstract_text: DetectedTextField,
-    pub keywords: DetectedListField,
-    pub document_type: DetectedTextField,
-    pub warnings: Vec<String>,
-    pub tool_status: PdfToolStatus,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiteratureAnalysisResult {
-    pub source_path: String,
-    pub file_name: String,
-    pub detection: Option<LiteratureDetection>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiteratureCreateInput {
-    pub source_path: String,
-    pub title: String,
-    pub authors: Vec<String>,
-    pub author_details: Vec<LiteratureAuthor>,
-    pub year: Option<i64>,
-    pub journal: String,
-    pub doi: String,
-    pub abstract_text: String,
-    pub keywords: Vec<String>,
-    pub document_type: String,
-    pub note: String,
-    pub recognition_confidence: f64,
-    pub recognition_warnings: Vec<String>,
-    pub recognition_metadata: String,
-    pub folder_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiteratureUpdateInput {
-    pub id: String,
-    pub title: String,
-    pub authors: Vec<String>,
-    pub author_details: Vec<LiteratureAuthor>,
-    pub year: Option<i64>,
-    pub journal: String,
-    pub doi: String,
-    pub abstract_text: String,
-    pub keywords: Vec<String>,
-    pub document_type: String,
-    pub note: String,
-    pub folder_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiteratureContentUpdateInput {
-    pub id: String,
-    pub field: String,
-    pub content: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -841,31 +642,6 @@ pub struct CalendarEvent {
     pub all_day: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CalendarEventCreateInput {
-    pub title: String,
-    pub event_type: String,
-    pub start_at: String,
-    pub end_at: Option<String>,
-    pub location: String,
-    pub notes: String,
-    pub reminder_minutes: Option<i64>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CalendarEventUpdateInput {
-    pub id: String,
-    pub title: String,
-    pub event_type: String,
-    pub start_at: String,
-    pub end_at: Option<String>,
-    pub location: String,
-    pub notes: String,
-    pub reminder_minutes: Option<i64>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodoItem {
@@ -879,14 +655,6 @@ pub struct TodoItem {
     pub source: String,
     pub due_at: Option<String>,
     pub pending_sync: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TodoListArgs {
-    pub completed: Option<bool>,
-    pub offset: Option<i64>,
-    pub limit: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1005,6 +773,21 @@ pub struct NotificationItem {
     pub entity_id: Option<String>,
     pub action_path: Option<String>,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocateResult {
+    pub found: bool,
+    pub kind: String,
+    pub title: String,
+    /// Human-readable breadcrumb, e.g. ["我的科研项目", "文件 · 文献资料", "实验数据"].
+    pub where_parts: Vec<String>,
+    /// In-app route the UI can navigate to.
+    pub action_path: String,
+    /// Absolute path on disk, only for entities backed by a real file.
+    pub disk_path: Option<String>,
+    pub relative_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1136,13 +919,6 @@ pub struct CountdownUpdateInput {
     pub id: String,
     pub title: String,
     pub target_date: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiteratureProjectsSetInput {
-    pub literature_id: String,
-    pub project_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1702,15 +1478,6 @@ pub struct PdfBookmarkInput {
 pub struct PdfPageTextInput {
     pub literature_id: String,
     pub page_number: i64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PdfPageText {
-    pub literature_id: String,
-    pub page_number: i64,
-    pub content: String,
-    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

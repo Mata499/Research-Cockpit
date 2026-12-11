@@ -92,7 +92,7 @@ export function ReviewPage() {
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
-      void queueSave(date, snapshot);
+      void queueSave(date, snapshot).catch(() => undefined);
     }, AUTO_SAVE_DELAY);
   }, [queueSave]);
 
@@ -128,7 +128,10 @@ export function ReviewPage() {
       event.preventDefault();
       event.returnValue = "";
     };
-    const handleSave = () => void flushPendingSave();
+    const handleSave = (event: Event) => {
+      event.preventDefault();
+      void flushPendingSave().catch(() => undefined);
+    };
     window.addEventListener("beforeunload", handleBeforeUnload);
     window.addEventListener("app:save-current", handleSave);
     return () => {
@@ -136,7 +139,7 @@ export function ReviewPage() {
       window.removeEventListener("app:save-current", handleSave);
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
       if (contentRef.current !== savedContentRef.current) {
-        void queueSave(selectedDateRef.current, contentRef.current);
+        void queueSave(selectedDateRef.current, contentRef.current).catch(() => undefined);
       }
     };
   }, [flushPendingSave, queueSave]);
@@ -184,9 +187,9 @@ export function ReviewPage() {
     <div className="page workspace-page review-page">
       <PageHeader
         title="日复盘"
-        actions={<button type="button" className={`save-state ${saveStatus}`} disabled={saveStatus === "saving"} onClick={() => void flushPendingSave()}><Save size={14} />{statusLabel}</button>}
+        actions={<button type="button" className={`save-state ${saveStatus}`} disabled={saveStatus === "saving"} onClick={() => void flushPendingSave().catch(() => undefined)}><Save size={14} />{statusLabel}</button>}
       />
-      {error ? <ErrorNotice message={error} onRetry={() => void flushPendingSave()} /> : null}
+      {error ? <ErrorNotice message={error} onRetry={() => void flushPendingSave().catch(() => undefined)} /> : null}
       <div className="review-layout">
         <aside className="review-tree">
           {Array.from(tree.entries()).map(([year, months]) => (

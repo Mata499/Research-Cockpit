@@ -108,12 +108,13 @@ function Open-Pair($Stream) {
   return @($Reader, $Writer)
 }
 
-function Read-Response($Reader, [string] $Tag) {
+function Read-Response($Reader, [string] $Tag, $Writer = $null) {
   $Lines = New-Object System.Collections.Generic.List[string]
   while ($true) {
     $Line = $Reader.ReadLine()
     if ($null -eq $Line) { throw '服务器关闭连接' }
     $Lines.Add($Line) | Out-Null
+    if ($null -ne $Writer -and $Line.StartsWith('+')) { $Writer.WriteLine(''); continue }
     if ($Line.StartsWith($Tag + ' ', [System.StringComparison]::OrdinalIgnoreCase)) {
       return ,$Lines.ToArray()
     }
@@ -124,7 +125,9 @@ $Config = Get-Content -LiteralPath $env:GRC_IMAP_ACTION_CONFIG -Raw -Encoding UT
 $Client = New-Object System.Net.Sockets.TcpClient
 $Client.ReceiveTimeout = 20000
 $Client.SendTimeout = 20000
-$Client.Connect($Config.host, [int]$Config.port)
+$ConnectAsync = $Client.BeginConnect([string]$Config.host, [int]$Config.port, $null, $null)
+if (-not $ConnectAsync.AsyncWaitHandle.WaitOne(20000)) { $Client.Close(); throw '连接 IMAP 服务器超时' }
+$Client.EndConnect($ConnectAsync)
 $Network = $Client.GetStream()
 $Network.ReadTimeout = 20000
 $Network.WriteTimeout = 20000
@@ -135,6 +138,8 @@ $Writer = $null
 try {
   if ($Config.security -eq 'tls') {
     $Ssl = New-Object System.Net.Security.SslStream($Network, $false)
+    $Ssl.ReadTimeout = 20000
+    $Ssl.WriteTimeout = 20000
     $Ssl.AuthenticateAsClient([string]$Config.host)
     $Pair = Open-Pair $Ssl
     $Reader = $Pair[0]
@@ -153,6 +158,8 @@ try {
     $Reader.Dispose()
     $Writer.Dispose()
     $Ssl = New-Object System.Net.Security.SslStream($Network, $false)
+    $Ssl.ReadTimeout = 20000
+    $Ssl.WriteTimeout = 20000
     $Ssl.AuthenticateAsClient([string]$Config.host)
     $Pair = Open-Pair $Ssl
     $Reader = $Pair[0]
@@ -172,7 +179,7 @@ try {
   } else {
     $Writer.WriteLine('A010 LOGIN ' + (Quote-Imap $Config.username) + ' ' + (Quote-Imap $Config.secret))
   }
-  $Response = Read-Response $Reader 'A010'
+  $Response = Read-Response $Reader 'A010' $Writer
   if (-not $Response[-1].StartsWith('A010 OK', [System.StringComparison]::OrdinalIgnoreCase)) {
     throw $Response[-1]
   }
@@ -281,12 +288,13 @@ function Open-Pair($Stream) {
   return @($Reader, $Writer)
 }
 
-function Read-Response($Reader, [string] $Tag) {
+function Read-Response($Reader, [string] $Tag, $Writer = $null) {
   $Lines = New-Object System.Collections.Generic.List[string]
   while ($true) {
     $Line = $Reader.ReadLine()
     if ($null -eq $Line) { throw '服务器关闭连接' }
     $Lines.Add($Line) | Out-Null
+    if ($null -ne $Writer -and $Line.StartsWith('+')) { $Writer.WriteLine(''); continue }
     if ($Line.StartsWith($Tag + ' ', [System.StringComparison]::OrdinalIgnoreCase)) {
       return ,$Lines.ToArray()
     }
@@ -298,7 +306,9 @@ if ($null -eq $Config.actions -or $Config.actions.Count -eq 0) { exit 0 }
 $Client = New-Object System.Net.Sockets.TcpClient
 $Client.ReceiveTimeout = 20000
 $Client.SendTimeout = 20000
-$Client.Connect($Config.host, [int]$Config.port)
+$ConnectAsync = $Client.BeginConnect([string]$Config.host, [int]$Config.port, $null, $null)
+if (-not $ConnectAsync.AsyncWaitHandle.WaitOne(20000)) { $Client.Close(); throw '连接 IMAP 服务器超时' }
+$Client.EndConnect($ConnectAsync)
 $Network = $Client.GetStream()
 $Network.ReadTimeout = 20000
 $Network.WriteTimeout = 20000
@@ -309,6 +319,8 @@ $Writer = $null
 try {
   if ($Config.security -eq 'tls') {
     $Ssl = New-Object System.Net.Security.SslStream($Network, $false)
+    $Ssl.ReadTimeout = 20000
+    $Ssl.WriteTimeout = 20000
     $Ssl.AuthenticateAsClient([string]$Config.host)
     $Pair = Open-Pair $Ssl
     $Reader = $Pair[0]
@@ -325,6 +337,8 @@ try {
     $Reader.Dispose()
     $Writer.Dispose()
     $Ssl = New-Object System.Net.Security.SslStream($Network, $false)
+    $Ssl.ReadTimeout = 20000
+    $Ssl.WriteTimeout = 20000
     $Ssl.AuthenticateAsClient([string]$Config.host)
     $Pair = Open-Pair $Ssl
     $Reader = $Pair[0]
@@ -342,7 +356,7 @@ try {
   } else {
     $Writer.WriteLine('A010 LOGIN ' + (Quote-Imap $Config.username) + ' ' + (Quote-Imap $Config.secret))
   }
-  $Response = Read-Response $Reader 'A010'
+  $Response = Read-Response $Reader 'A010' $Writer
   if (-not $Response[-1].StartsWith('A010 OK', [System.StringComparison]::OrdinalIgnoreCase)) { throw $Response[-1] }
 
   if (Test-NetEaseImapHost ([string]$Config.host)) {
@@ -384,8 +398,28 @@ try {
 }
 "#;
 
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        scrub_and_remove(&self.0);
+    }
+}
+
+fn redact_secret(text: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(secret, "***")
+    }
+}
+
 fn temp_file(label: &str, extension: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("grc-{label}-{}.{}", Uuid::new_v4(), extension))
+    std::env::temp_dir().join(format!(
+        "g-research-cockpit-{label}-{}.{}",
+        Uuid::new_v4(),
+        extension
+    ))
 }
 
 fn write_utf8_bom(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -429,33 +463,29 @@ fn concise_action_error(detail: &str) -> String {
 }
 
 fn run_action(config: &ImapActionConfig) -> Result<(), String> {
-    let script_path = temp_file("imap-action", "ps1");
-    let config_path = temp_file("imap-action", "json");
-    write_utf8_bom(&script_path, SCRIPT.as_bytes())?;
+    let script_guard = TempFileGuard(temp_file("imap-action", "ps1"));
+    let config_guard = TempFileGuard(temp_file("imap-action", "json"));
+    write_utf8_bom(&script_guard.0, SCRIPT.as_bytes())?;
     let config_json = serde_json::to_vec(config).map_err(|error| error.to_string())?;
-    write_utf8_bom(&config_path, &config_json)?;
+    write_utf8_bom(&config_guard.0, &config_json)?;
 
     let mut command = external_process::hidden_powershell();
     command
         .arg("-File")
-        .arg(&script_path)
-        .env("GRC_IMAP_ACTION_CONFIG", &config_path)
+        .arg(&script_guard.0)
+        .env("GRC_IMAP_ACTION_CONFIG", &config_guard.0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let result = external_process::output_with_timeout(
+    let output = external_process::output_with_timeout(
         command,
         std::time::Duration::from_secs(120),
         "IMAP 邮件操作",
-    );
-    scrub_and_remove(&script_path);
-    scrub_and_remove(&config_path);
-
-    let output = result?;
+    )?;
     if output.status.success() {
         return Ok(());
     }
-    let detail = String::from_utf8_lossy(&output.stderr).replace(&config.secret, "***");
+    let detail = redact_secret(&String::from_utf8_lossy(&output.stderr), &config.secret);
     if detail.trim().is_empty() {
         Err("服务器未接受邮件操作".into())
     } else {
@@ -467,34 +497,30 @@ pub fn set_flags_batch(config: &ImapFlagBatchConfig) -> Result<(), String> {
     if config.actions.is_empty() {
         return Ok(());
     }
-    let script_path = temp_file("imap-flag-batch", "ps1");
-    let config_path = temp_file("imap-flag-batch", "json");
-    write_utf8_bom(&script_path, FLAG_BATCH_SCRIPT.as_bytes())?;
+    let script_guard = TempFileGuard(temp_file("imap-flag-batch", "ps1"));
+    let config_guard = TempFileGuard(temp_file("imap-flag-batch", "json"));
+    write_utf8_bom(&script_guard.0, FLAG_BATCH_SCRIPT.as_bytes())?;
     let config_json = serde_json::to_vec(config).map_err(|error| error.to_string())?;
-    write_utf8_bom(&config_path, &config_json)?;
+    write_utf8_bom(&config_guard.0, &config_json)?;
 
     let mut command = external_process::hidden_powershell();
     command
         .arg("-File")
-        .arg(&script_path)
-        .env("GRC_IMAP_ACTION_CONFIG", &config_path)
+        .arg(&script_guard.0)
+        .env("GRC_IMAP_ACTION_CONFIG", &config_guard.0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // 批量脚本可能连续处理数百个动作，给更宽的上限但仍需有界。
-    let result = external_process::output_with_timeout(
+    let output = external_process::output_with_timeout(
         command,
         std::time::Duration::from_secs(300),
         "IMAP 批量状态同步",
-    );
-    scrub_and_remove(&script_path);
-    scrub_and_remove(&config_path);
-
-    let output = result?;
+    )?;
     if output.status.success() {
         return Ok(());
     }
-    let detail = String::from_utf8_lossy(&output.stderr).replace(&config.secret, "***");
+    let detail = redact_secret(&String::from_utf8_lossy(&output.stderr), &config.secret);
     if detail.trim().is_empty() {
         Err("服务器未接受批量邮件状态同步".into())
     } else {
